@@ -276,7 +276,7 @@ def test_render_works_on_a_transient_invoice():
     assert invoice.id is None
 
 
-def test_invoice_pdf_endpoint_404s_before_dispatch_and_200s_after(client, db):
+def test_invoice_pdf_endpoint_404s_before_acceptance_and_200s_after(client, db):
     brand = Brand(name="Endpoint Brand")
     warehouse = Warehouse(name="Endpoint WH", location="Loc", state="Delhi")
     retailer = Retailer(name="Endpoint Retailer", state="Delhi")
@@ -289,9 +289,8 @@ def test_invoice_pdf_endpoint_404s_before_dispatch_and_200s_after(client, db):
     db.add(batch)
     inventory = Inventory(sku_id=sku.id, warehouse_id=warehouse.id, total_quantity=10)
     db.add(inventory)
-    driver = Employee(name="Endpoint Driver", email="endpoint-driver@ascend.com", role=EmployeeRole.DRIVER)
     admin = User(email="endpoint-admin@ascend.com", password_hash="x", role=EmployeeRole.ADMIN)
-    db.add_all([driver, admin])
+    db.add(admin)
     db.commit()
     token = create_access_token({"user_id": admin.id, "role": EmployeeRole.ADMIN.value})
 
@@ -308,10 +307,9 @@ def test_invoice_pdf_endpoint_404s_before_dispatch_and_200s_after(client, db):
     response = client.get(f"/orders/{order.id}/invoice.pdf", headers={"Authorization": f"Bearer {token}"})
     assert response.status_code == 404
 
-    order.delivery_driver_id = driver.id
-    db.commit()
-    update_order_status(db, order.id, StatusUpdate(status="READY_TO_SHIP"), admin)
-    update_order_status(db, order.id, StatusUpdate(status="OUT_FOR_DELIVERY", delivery_driver_id=order.delivery_driver_id), admin)
+    response = client.patch(f"/orders/{order.id}/status", json={"status": "READY_TO_SHIP"},
+                            headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 200
     db.refresh(order)
 
     response = client.get(f"/orders/{order.id}/invoice.pdf", headers={"Authorization": f"Bearer {token}"})

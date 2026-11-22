@@ -1,10 +1,9 @@
-"""Turns a dispatched order into an immutable Invoice snapshot (INV-01, INV-02, INV-05).
+"""Turns an accepted order into an immutable Invoice snapshot (INV-01, INV-02, INV-05).
 
 The only source of an invoice line's tax figures is
 `finance.calculate_order_item_totals`; this module allocates that already-computed
 number across an item's CGST/SGST/IGST rows, it does not compute tax itself (D-03).
-Nothing in the codebase calls this module yet — plan 02-03 wires `issue_invoice_for_order`
-into the order dispatch transition.
+The acceptance transition calls `issue_invoice_for_order` after reserving stock.
 """
 import hashlib
 from datetime import datetime
@@ -268,20 +267,16 @@ def issue_invoice_for_order(
     invoice_number: str | None = None,
     invoice_date: datetime | None = None,
 ) -> Invoice:
-    """Turn a dispatched Order into a persisted, immutable Invoice + InvoiceLines.
+    """Turn an accepted Order into a persisted, immutable Invoice + InvoiceLines.
 
     Idempotent: a second call on an order that already has an invoice returns the
-    existing invoice and consumes no sequence value — a re-dispatch must not mint a
+    existing invoice and consumes no sequence value — dispatch must not mint a
     second legal document.
     """
     if order.invoice is not None:
         return order.invoice
 
-    # Local import: app/services/order.py does not import this module today, but plan
-    # 02-03 wires issue_invoice_for_order into order.py's dispatch transition, which
-    # would make a module-level `from app.services.order import _is_inter_state` here
-    # a circular import (order.py -> invoice.py -> order.py). Importing inside the
-    # function sidesteps that in advance rather than fixing it later.
+    # Local import avoids the order.py -> invoice.py -> order.py circular import.
     from app.services.order import _is_inter_state, _registered_shop_state
 
     profile = _get_or_create_company_profile(db)

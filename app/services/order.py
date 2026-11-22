@@ -27,7 +27,6 @@ from app.services.finance import (
     calculate_order_item_totals,
     calculate_order_outstanding,
     calculate_order_totals,
-    delivery_charge_totals,
     pack_line,
     _round_money,
 )
@@ -67,10 +66,10 @@ class OrderNotFoundError(ValueError):
 # it. RETURNED is reserved for a future partial-cancellation feature (D1) and deliberately
 # appears on neither side of any row here.
 _ALLOWED_TRANSITIONS: dict[tuple[OrderStatus, OrderStatus], frozenset[str]] = {
-    # READY_TO_SHIP is the warehouse accepting the order; stock is reserved here.
+    # READY_TO_SHIP accepts the order, reserves stock and issues its invoice.
     (OrderStatus.PENDING, OrderStatus.READY_TO_SHIP): frozenset({"WAREHOUSE_MANAGER"}),
-    # The office picks the rider and sends the order out in one step: goods leave and the invoice
-    # is issued. There is no separate rider-accept/pickup step (DRIVER_ASSIGNED is history only;
+    # The office picks the rider and sends the order out in one step. There is no separate
+    # rider-accept/pickup step (DRIVER_ASSIGNED is history only;
     # migration 0076 moved the orders that were in it back to READY_TO_SHIP).
     (OrderStatus.READY_TO_SHIP, OrderStatus.OUT_FOR_DELIVERY): frozenset({"WAREHOUSE_MANAGER"}),
     (OrderStatus.OUT_FOR_DELIVERY, OrderStatus.DELIVERED): frozenset({"DRIVER"}),
@@ -817,13 +816,14 @@ def update_order_status(db: Session, order_id: int, status: StatusUpdate, curren
             # transition with the SKU, warehouse and allocatable count, so the admin can fix it
             # (receive stock, edit or cancel the order) before it ships.
             _reserve_inventory_for_order(db, order)
+            # Issue only after the reservation succeeds: an order refused for insufficient
+            # stock has not been accepted and must not consume an invoice number.
+            issue_invoice_for_order(db, order)
     elif next_status == OrderStatus.OUT_FOR_DELIVERY:
         order.status = OrderStatus.OUT_FOR_DELIVERY
         _dispatch_reserved_inventory(db, order)
-        # Issue the tax invoice only after dispatch succeeds — a short-picked batch raises
-        # InsufficientStockError above and must not burn an invoice number (D-01). nextval()
-        # is not transactional, so a failure later in this same request still leaves a gap
-        # in the sequence; D-04 accepts gaps and only rejects collisions.
+        # Compatibility for orders accepted before invoices moved to acceptance. Issuance is
+        # idempotent, so newly accepted orders retain their existing invoice and number.
         issue_invoice_for_order(db, order)
     elif next_status == OrderStatus.DELIVERED:
         order.status = OrderStatus.DELIVERED
@@ -1047,19 +1047,25 @@ def get_order_invoice_view(db: Session, order_id: int, current_user):
     return {"order": _serialize_order(db, order), **totals}
 
 
-def get_order_summary(db: Session, order_id: int, current_user):
-    """The serialized order plus its delivery charge's taxable/GST split, for the pre-invoice
-    order summary PDF. Every figure comes from finance.py, exactly as the detail view shows it."""
-    order = _order_detail_query(db).filter(Order.id == order_id).first()
-    if not order:
-        raise OrderNotFoundError("Order not found")
-    _assert_order_in_scope(current_user, order, db)
-    return {**_serialize_order(db, order), "delivery": delivery_charge_totals(order)}
-
-
 def get_order_for_invoice_pdf(db: Session, order_id: int, current_user):
     order = db.query(Order).filter(Order.id == order_id).first()
     if not order:
         raise OrderNotFoundError("Order not found")
     _assert_order_in_scope(current_user, order, db)
     return order
+
+
+def issue_missing_order_invoice(db: Session, order_id: int, current_user):
+    """Repair an older accepted order when staff request its missing invoice."""
+    with transactional_session(db):
+        order = db.query(Order).filter(Order.id == order_id).populate_existing().with_for_update().first()
+        if not order:
+            raise OrderNotFoundError("Order not found")
+        _assert_order_in_scope(current_user, order, db)
+        if order.invoice is None and (
+            not _is_outgoing_order(order)
+            or order.status not in {OrderStatus.READY_TO_SHIP, OrderStatus.OUT_FOR_DELIVERY, OrderStatus.DELIVERED}
+        ):
+            raise ValueError("An invoice can only be issued after the order is accepted")
+        invoice = issue_invoice_for_order(db, order)
+    return invoice

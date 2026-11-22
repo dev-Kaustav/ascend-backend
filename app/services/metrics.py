@@ -150,7 +150,7 @@ def _sum(rows, start: date | None, end: date | None) -> float:
 
 
 def sales(db: Session, from_date: str | None = None, to_date: str | None = None, warehouse_id: int | None = None) -> float:
-    """Invoiced sales, by invoice date. Invoices are issued at dispatch."""
+    """Invoiced sales, by invoice date. Invoices are issued on acceptance."""
     return _sum(_dated(db, "sales", warehouse_id), _iso_day(from_date), _iso_day(to_date))
 
 

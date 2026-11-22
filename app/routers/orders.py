@@ -3,9 +3,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 from app.db.session import get_db
-from app.services.order import create_outgoing_order, order_form_lookups, update_order_status, get_order_detail, get_order_invoice_view, get_order_for_invoice_pdf, get_order_summary, InsufficientStockError, RetailerAccessError, StatusTransitionForbiddenError, OrderNotFoundError, OrderScopeError
+from app.services.order import create_outgoing_order, order_form_lookups, update_order_status, get_order_detail, get_order_invoice_view, get_order_for_invoice_pdf, InsufficientStockError, RetailerAccessError, StatusTransitionForbiddenError, OrderNotFoundError, OrderScopeError
 from app.services.invoice_pdf import regenerate_invoice_pdf
-from app.services.order_summary_pdf import order_summary_pdf
+from app.services.order import issue_missing_order_invoice
 from app.services.admin import get_orders_page
 from app.schemas.order import OrderCreate, OrderResponse, StatusUpdate, InvoiceView, OrderListPage
 from app.core.deps import require_roles
@@ -156,18 +156,18 @@ def get_invoice_view(order_id: int, db: Session = Depends(get_db), current_user 
     except OrderScopeError as e:
         raise HTTPException(status_code=403, detail=str(e))
 
-@router.get("/{order_id}/summary.pdf")
-def get_order_summary_pdf(order_id: int, db: Session = Depends(get_db), current_user = Depends(require_roles("ADMIN", "ACCOUNTANT", "WAREHOUSE_MANAGER", "SALESMAN"))):
-    # The pre-dispatch stand-in for the invoice PDF: same roles and scope, live order figures.
+@router.post("/{order_id}/invoice")
+def issue_missing_invoice(order_id: int, db: Session = Depends(get_db), current_user = Depends(require_roles("ADMIN", "ACCOUNTANT", "WAREHOUSE_MANAGER", "SALESMAN"))):
     try:
-        order = get_order_summary(db, order_id, current_user)
+        invoice = issue_missing_order_invoice(db, order_id, current_user)
     except OrderNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except OrderScopeError as e:
         raise HTTPException(status_code=403, detail=str(e))
-    output, filename = order_summary_pdf(db, order)
-    headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
-    return StreamingResponse(output, media_type="application/pdf", headers=headers)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"invoice_number": invoice.invoice_number}
+
 
 @router.get("/{order_id}/invoice.pdf")
 def get_invoice_pdf(order_id: int, db: Session = Depends(get_db), current_user = Depends(require_roles("ADMIN", "ACCOUNTANT", "WAREHOUSE_MANAGER", "SALESMAN"))):
@@ -178,7 +178,7 @@ def get_invoice_pdf(order_id: int, db: Session = Depends(get_db), current_user =
     except OrderScopeError as e:
         raise HTTPException(status_code=403, detail=str(e))
     if order.invoice is None:
-        # A legitimate, expected state for any order that has not shipped (D-01) —
+        # A legitimate, expected state for an order that has not been accepted —
         # returning a PDF with a blank invoice number would be worse than an error.
         raise HTTPException(status_code=404, detail="No invoice has been issued for this order")
     output, filename = regenerate_invoice_pdf(db, order.invoice)

@@ -128,7 +128,7 @@ def _order_via_api(client, user, sku, address, quantity=2):
 
 
 def _dispatch(db, order_id):
-    """READY_TO_SHIP -> OUT_FOR_DELIVERY as ops would; the invoice is issued at the second step."""
+    """READY_TO_SHIP -> OUT_FOR_DELIVERY as ops would; the invoice is issued at acceptance."""
     n = next(_n)
     driver = Employee(name=f"Store Driver {n}", email=f"store-driver-{n}@ascend.com", role=EmployeeRole.DRIVER)
     admin = User(email=f"store-inv-admin-{n}@ascend.com", password_hash="x", role=EmployeeRole.ADMIN)
@@ -211,7 +211,7 @@ def test_owner_downloads_the_invoice_of_a_dispatched_order(client, db):
     assert hashlib.sha256(response.content).hexdigest() == invoice.pdf_sha256
 
 
-def test_no_invoice_before_dispatch_is_a_404(client, db):
+def test_no_invoice_before_acceptance_is_a_404(client, db):
     _, sku = _store(db)
     user, retailer, address = ready_retailer(db)
     order_id = _order_via_api(client, user, sku, address)

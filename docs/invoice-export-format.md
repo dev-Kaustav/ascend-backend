@@ -45,7 +45,7 @@ exported row.
 | # | Column | Type | Source | Meaning |
 |---|--------|------|--------|---------|
 | 1 | Invoice Number | string | `Invoice.invoice_number` | The formatted, unique tax invoice number (`{prefix}{6-digit serial}`). |
-| 2 | Invoice Date | date (`YYYY-MM-DD`) | `Invoice.invoice_date` | Date the invoice was issued (dispatch time), not the order's creation date. |
+| 2 | Invoice Date | date (`YYYY-MM-DD`) | `Invoice.invoice_date` | Date the invoice was issued (acceptance time), not the order's creation date. |
 | 3 | Invoice Type | string | `Invoice.invoice_type` | `B2B` if the buyer has a GSTIN on file at issue time, else `B2C`. |
 | 4 | Reverse Charge | `Y` / `N` | `Invoice.reverse_charge` | GST reverse-charge applicability. Currently always `N` — no reverse-charge path exists in this codebase. |
 | 5 | Supplier GSTIN | string | `Invoice.supplier_gstin` | Ascend's own GSTIN as of issue time. **Blank today** — see Known Data Gaps below. |

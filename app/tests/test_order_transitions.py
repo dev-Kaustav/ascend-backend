@@ -572,7 +572,7 @@ def test_sending_out_without_a_rider_is_refused(db):
         update_order_status(db, order.id, StatusUpdate(status="OUT_FOR_DELIVERY"), current_user=wm)
     db.refresh(order)
     assert order.status == OrderStatus.READY_TO_SHIP
-    assert order.invoice is None
+    assert order.invoice is not None
 
 
 def test_rider_id_is_ignored_outside_the_send_out_step(db):
@@ -586,11 +586,12 @@ def test_rider_id_is_ignored_outside_the_send_out_step(db):
     assert order.delivery_driver_id is None
 
 
-def test_sending_out_sets_the_rider_dispatches_stock_and_issues_the_invoice(db):
+def test_sending_out_sets_the_rider_dispatches_stock_and_keeps_the_invoice(db):
     order, driver, _seed_user = _seed_dispatchable_order(db, quantity=5)
     wm = _user(db, EmployeeRole.WAREHOUSE_MANAGER)
     _walk_order_to(db, order, driver, OrderStatus.READY_TO_SHIP, wm, None)
-    assert order.invoice is None
+    assert order.invoice is not None
+    number = order.invoice_number
 
     update_order_status(
         db, order.id, StatusUpdate(status="OUT_FOR_DELIVERY", delivery_driver_id=driver.id), current_user=wm
@@ -600,6 +601,7 @@ def test_sending_out_sets_the_rider_dispatches_stock_and_issues_the_invoice(db):
     assert order.status == OrderStatus.OUT_FOR_DELIVERY
     assert order.delivery_driver_id == driver.id
     assert order.invoice is not None
+    assert order.invoice_number == number
     inventory = _stock(db, order)
     assert inventory.total_quantity == 45
     assert inventory.reserved_quantity == 0
