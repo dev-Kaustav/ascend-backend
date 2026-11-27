@@ -112,6 +112,26 @@ def test_beats_count_their_shops_and_what_they_owe(client, db):
     assert (rows["No beat"]["id"], rows["No beat"]["shops"], rows["No beat"]["outstanding"]) == (None, 1, 100.0)
 
 
+def test_a_salesman_sees_the_beats_of_their_own_shops_only(client, db):
+    sku = _sku(db)
+    employee, salesman = _salesman_user(db)
+    shared, theirs_elsewhere = Beat(name="Sector 14"), Beat(name="Not theirs")
+    db.add_all([shared, theirs_elsewhere])
+    db.commit()
+    own = _shop(db, "Own shop", salesman=employee, beat=shared)
+    other = _shop(db, "Someone else's shop", beat=shared)
+    _shop(db, "Elsewhere", beat=theirs_elsewhere)
+    _shop(db, "Own loose shop", salesman=employee)
+    _order(db, own, sku, OrderStatus.DELIVERED, 2, "100", _at(5))
+    _order(db, other, sku, OrderStatus.DELIVERED, 7, "100", _at(5))
+
+    rows = client.get("/retailers/beats", headers=auth_headers(salesman)).json()
+
+    assert [(row["name"], row["shops"], row["outstanding"]) for row in rows] == [("Sector 14", 1, 200.0), ("No beat", 1, 0.0)]
+    driver = make_user(db, EmployeeRole.DRIVER)
+    assert client.get("/retailers/beats", headers=auth_headers(driver)).status_code == 403
+
+
 def test_shop_list_pages_filters_and_carries_what_each_shop_owes(client, db):
     sku = _sku(db)
     beat = Beat(name="Sector 14")

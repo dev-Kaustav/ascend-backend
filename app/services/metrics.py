@@ -447,19 +447,23 @@ def outstanding_by_retailer(db: Session, retailer_ids: list[int] | None = None) 
     return {retailer_id: round(float(amount), 2) for retailer_id, amount in owed.items()}
 
 
-def beat_overview(db: Session) -> list[dict]:
+def beat_overview(db: Session, salesman_id: int | None = None) -> list[dict]:
     """Each beat with how many shops are on it and what they owe, plus the shops on no beat (id
-    None)."""
+    None). For a salesman, only their own shops count and only the beats holding one are listed,
+    so each beat matches the shops it opens to."""
     owed_by_retailer = outstanding_by_retailer(db)
-    shops = db.query(Retailer.id, Retailer.beat_id).all()
+    shops = db.query(Retailer.id, Retailer.beat_id)
+    if salesman_id is not None:
+        shops = shops.filter(Retailer.assigned_salesman_id == salesman_id)
     rows = {beat.id: {"id": beat.id, "name": beat.name, "warehouse_id": beat.warehouse_id, "shops": 0, "outstanding": 0.0}
             for beat in db.query(Beat).order_by(Beat.name).all()}
     unassigned = {"id": None, "name": "No beat", "warehouse_id": None, "shops": 0, "outstanding": 0.0}
-    for retailer_id, beat_id in shops:
+    for retailer_id, beat_id in shops.all():
         row = rows.get(beat_id, unassigned)
         row["shops"] += 1
         row["outstanding"] += owed_by_retailer.get(retailer_id, 0)
-    result = list(rows.values()) + ([unassigned] if unassigned["shops"] else [])
+    result = [row for row in rows.values() if salesman_id is None or row["shops"]]
+    result += [unassigned] if unassigned["shops"] else []
     return [{**row, "outstanding": round(row["outstanding"], 2)} for row in result]
 
 
