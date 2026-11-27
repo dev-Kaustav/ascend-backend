@@ -6,7 +6,7 @@ import pytest
 from openpyxl import Workbook
 from sqlalchemy.exc import IntegrityError
 
-from app.models import Beat, Brand, Employee, Retailer, SKU, Warehouse
+from app.models import Beat, Brand, Category, Employee, Retailer, SKU, Warehouse
 from app.models.enums import EmployeeRole
 from app.services.excel_import import ingest_workbook
 from app.services.excel_template import SHEET_HEADERS
@@ -151,7 +151,7 @@ def test_sku_import_resolves_brand_already_in_database_and_preserves_decimal_mon
                         "Brand Name": brand.name,
                         "HSN Code": "1905",
                         "MRP": 20,
-                        "Rate": 15,
+                        "Discount %": 25,
                         "Distributor Landing Price": 12.5,
                     },
                 ),
@@ -180,7 +180,7 @@ def test_sku_import_resolves_brand_defined_in_same_workbook(client, db):
                 _full_row(
                     "SKUs",
                     Name="Workbook SKU",
-                    **{"Brand Name": "Workbook Brand", "MRP": 30, "Rate": 25},
+                    **{"Brand Name": "Workbook Brand", "MRP": 30},
                 ),
             ],
         }
@@ -512,7 +512,7 @@ def test_non_numeric_price_is_silently_nulled_rather_than_rejected_todo_rpt_12(c
                 _full_row(
                     "SKUs",
                     Name="Unpriced SKU",
-                    **{"Brand Name": brand.name, "MRP": "n/a", "Rate": None},
+                    **{"Brand Name": brand.name, "MRP": "n/a"},
                 ),
             ]
         }
@@ -524,3 +524,75 @@ def test_non_numeric_price_is_silently_nulled_rather_than_rejected_todo_rpt_12(c
     sku = db.query(SKU).filter(SKU.name == "Unpriced SKU").one()
     assert sku.mrp is None
     assert sku.rate is None
+
+
+def test_sku_import_derives_prices_like_the_admin_form_and_sets_store_fields(client, db):
+    brand = Brand(name="Crax")
+    category = Category(name="Puffs")
+    db.add_all([brand, category])
+    db.commit()
+    workbook = _workbook(
+        {
+            "SKUs": [
+                SHEET_HEADERS["SKUs"],
+                _full_row(
+                    "SKUs",
+                    Name="Cball Rs 10",
+                    **{
+                        "Brand Name": "Crax",
+                        "Category": "puffs",
+                        "MRP": 10,
+                        "Discount %": 20,
+                        "SGST %": 2.5,
+                        "CGST %": 2.5,
+                        "IGST %": 0,
+                        "Net Weight (g)": 30,
+                        "Pack Type": "Ladi",
+                        "Units per Pack": 12,
+                        "Image URL": "https://cdn.example.com/cball.png",
+                    },
+                ),
+            ]
+        }
+    )
+
+    result = ingest_workbook(db, workbook)
+
+    assert result["skus"] == {"inserted": 1, "errors": []}
+    sku = db.query(SKU).one()
+    assert sku.category_id == category.id
+    assert sku.discount_amount == Decimal("2.000")
+    assert sku.amount == Decimal("8.000")
+    assert sku.rate == Decimal("7.619")
+    assert sku.sgst_amount == Decimal("0.190")
+    assert sku.cgst_amount == Decimal("0.190")
+    assert sku.igst_amount == Decimal("0.000")
+    assert (sku.net_weight_g, sku.pack_type, sku.units_per_pack) == (30, "ladi", 12)
+    assert sku.image_url == "https://cdn.example.com/cball.png"
+
+
+def test_sku_validation_rejects_fraction_percents_unknown_category_and_half_a_pack(client, db):
+    db.add(Brand(name="Crax"))
+    db.commit()
+    workbook = _workbook(
+        {
+            "SKUs": [
+                SHEET_HEADERS["SKUs"],
+                _full_row("SKUs", Name="Fraction", **{"Brand Name": "Crax", "MRP": 10, "Discount %": 0.25}),
+                _full_row("SKUs", Name="No Category", **{"Brand Name": "Crax", "Category": "Chips"}),
+                _full_row("SKUs", Name="Half Pack", **{"Brand Name": "Crax", "Pack Type": "ladi"}),
+            ]
+        }
+    )
+
+    result = ingest_workbook(db, workbook)
+
+    assert result["skus"] == {
+        "inserted": 0,
+        "errors": [
+            {"row": 2, "error": "Discount % 0.25 looks like a fraction — enter 25 for 25%"},
+            {"row": 3, "error": "Category 'Chips' not found"},
+            {"row": 4, "error": "Pack Type and Units per Pack go together — fill both or neither"},
+        ],
+    }
+    assert db.query(SKU).count() == 0

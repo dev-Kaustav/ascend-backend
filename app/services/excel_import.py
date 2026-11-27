@@ -1,9 +1,12 @@
 import re
 from datetime import datetime, date, time as dtime
+from decimal import Decimal, ROUND_HALF_UP
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.models import Brand, Beat, Retailer, Warehouse, SKU, Employee, Order, Account, OrderTrail, Invoice
+from app.models import Brand, Beat, Category, Retailer, Warehouse, SKU, Employee, Order, Account, OrderTrail, Invoice
+from app.schemas.admin import _normalize_pack_type, validate_https_url
 
 
 class _ImportAbort(Exception):
@@ -159,9 +162,43 @@ def _validate_warehouses(db: Session, rows: list[tuple[int, dict]]) -> tuple[lis
     return records, errors
 
 
+_SKU_PERCENT_HEADERS = ("Discount %", "SGST %", "CGST %", "IGST %")
+_PRICE_PLACES = Decimal("0.001")
+
+
+def _money(value: Decimal) -> Decimal:
+    return value.quantize(_PRICE_PLACES, rounding=ROUND_HALF_UP)
+
+
+def _sku_prices(mrp, discount_percent, discount_amount, sgst, cgst, igst) -> dict:
+    """The admin SKU form's pricing (ascend-frontend lib/skuPricing.js): amount = MRP less the
+    discount, rate = amount net of the GST percents, each GST amount a percent of rate."""
+    prices = {"discount_percent": discount_percent or 0, "discount_amount": discount_amount or 0}
+    if mrp is None:
+        return {**prices, "rate": None, "amount": None, "sgst_amount": None, "cgst_amount": None, "igst_amount": None}
+    mrp = Decimal(str(mrp))
+    if discount_percent is not None:
+        discount = _money(mrp * Decimal(str(discount_percent)) / 100)
+        prices["discount_amount"] = discount
+    elif discount_amount is not None:
+        discount = Decimal(str(discount_amount))
+        prices["discount_percent"] = _money(discount / mrp * 100) if mrp else 0
+    else:
+        discount = Decimal(0)
+    amount = max(mrp - discount, Decimal(0))
+    gst = {"sgst": sgst, "cgst": cgst, "igst": igst}
+    total_percent = sum((Decimal(str(p)) for p in gst.values() if p is not None), Decimal(0))
+    rate = _money(amount / (1 + total_percent / 100))
+    prices.update(amount=_money(amount), rate=rate)
+    for key, percent in gst.items():
+        prices[f"{key}_amount"] = None if percent is None else _money(rate * Decimal(str(percent)) / 100)
+    return prices
+
+
 def _validate_skus(db: Session, rows: list[tuple[int, dict]], new_brand_names: set[str]) -> tuple[list[dict], list[dict]]:
     errors, records = [], []
     brand_cache: dict[str, int] = {}
+    category_cache: dict[str, int | None] = {}
     for row_num, row in rows:
         name = _str(row.get("Name"))
         if not name:
@@ -182,19 +219,64 @@ def _validate_skus(db: Session, rows: list[tuple[int, dict]], new_brand_names: s
                     errors.append({"row": row_num, "error": f"Brand '{brand_name}' not found"})
                     continue
                 brand_cache[brand_name] = brand.id
+        # A cell formatted as a percentage reads as 0.25, which would be stored as 0.25%.
+        percents = {header: _float(row.get(header)) for header in _SKU_PERCENT_HEADERS}
+        fraction = next((h for h, v in percents.items() if v is not None and 0 < v < 1), None)
+        if fraction:
+            whole = percents[fraction] * 100
+            errors.append({"row": row_num, "error": f"{fraction} {percents[fraction]} looks like a fraction — enter {whole:g} for {whole:g}%"})
+            continue
+        category_name = _str(row.get("Category"))
+        category_id = None
+        if category_name:
+            key = category_name.lower()
+            if key not in category_cache:
+                category = db.query(Category).filter(func.lower(Category.name) == key).first()
+                category_cache[key] = category.id if category else None
+            category_id = category_cache[key]
+            if category_id is None:
+                errors.append({"row": row_num, "error": f"Category '{category_name}' not found"})
+                continue
+        try:
+            pack_type = _normalize_pack_type(_str(row.get("Pack Type")))
+            image_url = validate_https_url(row.get("Image URL"))
+        except ValueError as exc:
+            errors.append({"row": row_num, "error": str(exc)})
+            continue
+        units_per_pack = _int(row.get("Units per Pack"))
+        if (pack_type is None) != (units_per_pack is None):
+            errors.append({"row": row_num, "error": "Pack Type and Units per Pack go together — fill both or neither"})
+            continue
+        if units_per_pack is not None and units_per_pack < 1:
+            errors.append({"row": row_num, "error": "Units per Pack must be at least 1"})
+            continue
+        net_weight_g = _int(row.get("Net Weight (g)"))
+        if net_weight_g is not None and net_weight_g < 1:
+            errors.append({"row": row_num, "error": "Net Weight (g) must be at least 1"})
+            continue
         records.append({
             "name": name,
             "code": _str(row.get("SKU Code")),
             "_brand_name": brand_name,
+            "category_id": category_id,
             "hsn_code": _str(row.get("HSN Code")),
             "mrp": _float(row.get("MRP")),
-            "rate": _float(row.get("Rate")),
+            **_sku_prices(
+                _float(row.get("MRP")),
+                percents["Discount %"],
+                _float(row.get("Discount Amount")),
+                percents["SGST %"],
+                percents["CGST %"],
+                percents["IGST %"],
+            ),
             "distributor_landing_price": _float(row.get("Distributor Landing Price")),
-            "discount_amount": _float(row.get("Discount Amount")) or 0,
-            "discount_percent": _float(row.get("Discount %")) or 0,
-            "sgst_percent": _float(row.get("SGST %")),
-            "cgst_percent": _float(row.get("CGST %")),
-            "igst_percent": _float(row.get("IGST %")),
+            "sgst_percent": percents["SGST %"],
+            "cgst_percent": percents["CGST %"],
+            "igst_percent": percents["IGST %"],
+            "net_weight_g": net_weight_g,
+            "pack_type": pack_type,
+            "units_per_pack": units_per_pack,
+            "image_url": image_url,
             "weight": _float(row.get("Weight")),
             "length_cm": _float(row.get("Length (cm)")),
             "width_cm": _float(row.get("Width (cm)")),
