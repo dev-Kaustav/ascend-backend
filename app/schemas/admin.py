@@ -144,14 +144,14 @@ class EmployeeResponse(BaseModel):
 
 class RetailerCreate(BaseModel):
     name: str
-    mobile_number: Optional[int]
-    address_line1: Optional[str]
-    address_line2: Optional[str]
-    city: Optional[str]
-    state: Optional[str]
-    pincode: Optional[int]
-    gst_number: Optional[str]
-    assigned_salesman_id: Optional[int]
+    mobile_number: Optional[int] = None
+    address_line1: Optional[str] = None
+    address_line2: Optional[str] = None
+    city: Optional[str] = None
+    state: Optional[str] = None
+    pincode: Optional[int] = None
+    gst_number: Optional[str] = None
+    assigned_salesman_id: Optional[int] = None
     latitude: Optional[float] = None
     longitude: Optional[float] = None
     beat_id: Optional[int] = None

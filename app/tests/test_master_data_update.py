@@ -239,8 +239,6 @@ def test_create_retailer_accepts_and_validates_beat(client, db):
     db.commit()
     headers = _auth_header_for(db, EmployeeRole.ADMIN)
 
-    # RetailerCreate declares its optionals without defaults, so every key has to be present
-    # even when null — that predates this change and is why the payload is spelled out.
     def payload(name, beat_id):
         return {
             "name": name,
@@ -261,6 +259,18 @@ def test_create_retailer_accepts_and_validates_beat(client, db):
 
     bad = client.post("/admin/retailers", json=payload("Dangling Beat", 9999), headers=headers)
     assert bad.status_code == 400
+
+
+def test_create_retailer_without_address_line2(client, db):
+    # The shop form no longer has an address line 2 and omits the key entirely.
+    headers = _auth_header_for(db, EmployeeRole.ADMIN)
+    response = client.post(
+        "/admin/retailers",
+        json={"name": "No Line Two", "address_line1": "5344S, Basai Village", "city": "Gurugram", "state": "Haryana", "pincode": 122006},
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["address_line2"] is None
 
 
 def test_admin_can_still_assign_retailers_freely(client, db):
