@@ -86,6 +86,6 @@ def test_export_has_summary_ledger_and_filters_sheets(client, db):
     assert response.status_code == 200
     workbook = openpyxl.load_workbook(BytesIO(response.content))
     assert workbook.sheetnames == ["Summary", "Ledger", "Filters"]
-    assert [c.value for c in workbook["Summary"][2]][-5:] == [0, 12, 0, 0, 12]
+    assert [c.value for c in workbook["Summary"][2]][-6:] == [0, 12, 0, 0, 0, 12]
     assert workbook["Ledger"]["O2"].value == 12
     assert ["Warehouse", "Ledger WH"] in [[c.value for c in row] for row in workbook["Filters"].iter_rows()]

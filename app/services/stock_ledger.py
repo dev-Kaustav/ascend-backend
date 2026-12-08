@@ -2,7 +2,7 @@
 returns / closing summary per SKU and warehouse for a date range.
 
 inventory_transactions is complete: every write to Inventory.total_quantity (receipt, dispatch,
-cancel-after-dispatch, credit-note restock) adds a row there, so summing the signed rows
+cancel-after-dispatch, credit-note restock, stock-count adjustment) adds a row there, so summing the signed rows
 reproduces stock at any point in time.
 """
 
@@ -29,11 +29,17 @@ from app.models.enums import TransactionType
 from app.services.admin import _naive_datetime
 from app.services.metrics import parse_date as _parse_date
 
-TYPE_LABELS = {"IN": "Receipt", "OUT": "Dispatch", "RETURN": "Return"}
+TYPE_LABELS = {
+    "IN": "Receipt", "OUT": "Dispatch", "RETURN": "Return",
+    "ADJUST_IN": "Adjustment", "ADJUST_OUT": "Adjustment", "ADJUST": "Adjustment",
+}
+# The ledger's type filter: "ADJUST" stands for both directions of an adjustment.
+_FILTER_KINDS = {"ADJUST": {"ADJUST_IN", "ADJUST_OUT"}}
+_OUTGOING = (TransactionType.OUT, TransactionType.ADJUST_OUT)
 
-# IN and RETURN add stock, OUT removes it.
+# IN, RETURN and ADJUST_IN add stock; OUT and ADJUST_OUT remove it.
 _signed_quantity = case(
-    (InventoryTransaction.transaction_type == TransactionType.OUT, -InventoryTransaction.quantity),
+    (InventoryTransaction.transaction_type.in_(_OUTGOING), -InventoryTransaction.quantity),
     else_=InventoryTransaction.quantity,
 )
 
@@ -64,6 +70,8 @@ def _summary(db: Session, from_dt, to_dt, warehouse_id, brand_id, sku_id):
             func.coalesce(func.sum(case((and_(in_range, kind == TransactionType.IN), InventoryTransaction.quantity), else_=0)), 0),
             func.coalesce(func.sum(case((and_(in_range, kind == TransactionType.OUT), InventoryTransaction.quantity), else_=0)), 0),
             func.coalesce(func.sum(case((and_(in_range, kind == TransactionType.RETURN), InventoryTransaction.quantity), else_=0)), 0),
+            # Net of both adjustment directions, signed.
+            func.coalesce(func.sum(case((and_(in_range, kind.in_((TransactionType.ADJUST_IN, TransactionType.ADJUST_OUT))), _signed_quantity), else_=0)), 0),
         )
         .join(SKU, SKU.id == InventoryTransaction.sku_id)
         .group_by(InventoryTransaction.sku_id, InventoryTransaction.warehouse_id)
@@ -72,9 +80,9 @@ def _summary(db: Session, from_dt, to_dt, warehouse_id, brand_id, sku_id):
         query = query.filter(InventoryTransaction.created_at < to_dt)
     query = _scope(query, warehouse_id, brand_id, sku_id)
     rows = {}
-    for sku_id_, warehouse_id_, opening, received, dispatched, returned in query.all():
-        opening, received, dispatched, returned = int(opening), int(received), int(dispatched), int(returned)
-        if not (opening or received or dispatched or returned):
+    for sku_id_, warehouse_id_, opening, received, dispatched, returned, adjusted in query.all():
+        opening, received, dispatched, returned, adjusted = int(opening), int(received), int(dispatched), int(returned), int(adjusted)
+        if not (opening or received or dispatched or returned or adjusted):
             continue
         rows[(sku_id_, warehouse_id_)] = {
             "sku_id": sku_id_,
@@ -83,7 +91,8 @@ def _summary(db: Session, from_dt, to_dt, warehouse_id, brand_id, sku_id):
             "received": received,
             "dispatched": dispatched,
             "returned": returned,
-            "closing": opening + received - dispatched + returned,
+            "adjusted": adjusted,
+            "closing": opening + received - dispatched + returned + adjusted,
         }
     return rows
 
@@ -134,9 +143,9 @@ def get_stock_ledger(
     for txn, sku, warehouse, batch, order, credit_note, invoice in results:
         kind = _type_value(txn.transaction_type)
         key = (txn.sku_id, txn.warehouse_id)
-        signed = -txn.quantity if kind == "OUT" else txn.quantity
+        signed = -txn.quantity if kind in ("OUT", "ADJUST_OUT") else txn.quantity
         balances[key] = balances.get(key, 0) + signed
-        if transaction_type and kind != transaction_type.upper():
+        if transaction_type and kind not in _FILTER_KINDS.get(transaction_type.upper(), {transaction_type.upper()}):
             continue
         party = None
         if order is not None:
@@ -215,9 +224,9 @@ def export_stock_ledger_xlsx(db: Session, filters: dict, filter_labels: dict) ->
     summary_sheet.title = "Summary"
     _write_sheet(
         summary_sheet,
-        ["Warehouse", "Brand", "SKU Code", "SKU", "Opening", "Received", "Dispatched", "Returned", "Closing"],
+        ["Warehouse", "Brand", "SKU Code", "SKU", "Opening", "Received", "Dispatched", "Returned", "Adjusted", "Closing"],
         [
-            [r["warehouse_name"], r["brand_name"], r["sku_code"], r["sku_name"], r["opening"], r["received"], r["dispatched"], r["returned"], r["closing"]]
+            [r["warehouse_name"], r["brand_name"], r["sku_code"], r["sku_name"], r["opening"], r["received"], r["dispatched"], r["returned"], r["adjusted"], r["closing"]]
             for r in data["summary"]
         ],
     )

@@ -13,13 +13,13 @@ and comments on the models must match this wording exactly.
 
 | Column | Meaning | Moved by |
 |---|---|---|
-| `SKUBatch.quantity_received` | Units this batch arrived with. Never decremented. | receipt only (`admin.py:138`) |
-| `SKUBatch.remaining_quantity` | Physical units of this batch on hand right now. This meaning does not change with order status. | dispatch `-` (`order.py:220`), restore `+` (`order.py:254`), receipt `+` (`admin.py:139`) |
+| `SKUBatch.quantity_received` | Units this batch arrived with. Never decremented. | receipt (`admin.py:138`), count surplus batch (`stock_count.py`) |
+| `SKUBatch.remaining_quantity` | Physical units of this batch on hand right now. This meaning does not change with order status. | dispatch `-` (`order.py:220`), restore `+` (`order.py:254`), receipt `+` (`admin.py:139`), count adjustment `±` (`stock_count.py`) |
 | `SKUBatch.reserved_quantity` | Subset of `remaining_quantity` claimed by orders not yet dispatched. | reserve `+` (`order.py:183`), dispatch `-` (`order.py:219`), release `-` (`order.py:243`) |
-| `Inventory.total_quantity` | Physical units on hand across all batches of this sku at this warehouse. Same physical concept as `remaining_quantity`, one grain up. | dispatch `-` (`order.py:222`), restore `+` (`order.py:260`), receipt `+` (`admin.py:151`), credit-note restock `+` (`accounting.py:179`) |
+| `Inventory.total_quantity` | Physical units on hand across all batches of this sku at this warehouse. Same physical concept as `remaining_quantity`, one grain up. | dispatch `-` (`order.py:222`), restore `+` (`order.py:260`), receipt `+` (`admin.py:151`), credit-note restock `+` (`accounting.py:179`), count adjustment `±` (`stock_count.py`) |
 | `Inventory.reserved_quantity` | Subset of `total_quantity` claimed by orders not yet dispatched. A subset, not an addition. | reserve `+` (`order.py:184`), dispatch `-` (`order.py:221`), release `-` (`order.py:245`) |
 | `OrderItemBatch.quantity` | Units of one batch allocated to one order line. | written at reserve (`order.py:180`), deleted by release (`order.py:246`), retained by restore (`order.py:252-268` — no delete) |
-| `InventoryTransaction.quantity` | Magnitude of one movement, always positive; direction lives in `transaction_type`. | one row per `IN` / `OUT` / `RETURN` |
+| `InventoryTransaction.quantity` | Magnitude of one movement, always positive; direction lives in `transaction_type`. | one row per `IN` / `OUT` / `RETURN` / `ADJUST_IN` / `ADJUST_OUT` |
 
 ## 2. The invariants
 

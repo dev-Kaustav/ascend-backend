@@ -88,6 +88,10 @@ class TransactionType(str, Enum):
     IN = "IN"
     OUT = "OUT"
     RETURN = "RETURN"
+    # A physical stock count that differs from the books: ADJUST_IN adds the surplus, ADJUST_OUT
+    # removes the shortfall. Quantity stays positive; the direction is in the type.
+    ADJUST_IN = "ADJUST_IN"
+    ADJUST_OUT = "ADJUST_OUT"
 
 class EntityType(str, Enum):
     BRAND = "BRAND"

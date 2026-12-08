@@ -252,7 +252,7 @@ def get_stock_ledger_endpoint(
     warehouse_id: int | None = Query(None, ge=1),
     brand_id: int | None = Query(None, ge=1),
     sku_id: int | None = Query(None, ge=1),
-    transaction_type: Literal["IN", "OUT", "RETURN"] | None = Query(None),
+    transaction_type: Literal["IN", "OUT", "RETURN", "ADJUST"] | None = Query(None),
 ):
     return get_stock_ledger(db, **_ledger_filters(from_date, to_date, warehouse_id, brand_id, sku_id, transaction_type))
 
@@ -265,7 +265,7 @@ def export_stock_ledger_endpoint(
     warehouse_id: int | None = Query(None, ge=1),
     brand_id: int | None = Query(None, ge=1),
     sku_id: int | None = Query(None, ge=1),
-    transaction_type: Literal["IN", "OUT", "RETURN"] | None = Query(None),
+    transaction_type: Literal["IN", "OUT", "RETURN", "ADJUST"] | None = Query(None),
 ):
     def names(model, record_id):
         return (db.query(model.name).filter(model.id == record_id).scalar() if record_id else None) or "All"
