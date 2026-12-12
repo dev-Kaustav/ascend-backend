@@ -65,8 +65,11 @@ _MATRIX = {
     (OrderStatus.PENDING, OrderStatus.CANCELLED): frozenset({"ADMIN", "RETAILER"}),
     # Amended D2 (2026-08-16): a retailer may cancel until the goods leave — READY_TO_SHIP
     # is picked/assigned but not yet dispatched, so this is still self-serve.
-    (OrderStatus.READY_TO_SHIP, OrderStatus.CANCELLED): frozenset({"ADMIN", "WAREHOUSE_MANAGER", "RETAILER"}),
-    (OrderStatus.OUT_FOR_DELIVERY, OrderStatus.CANCELLED): frozenset({"DRIVER", "ADMIN"}),
+    # 2026-12-12: the warehouse manager and the rider no longer cancel; among staff, the office only.
+    (OrderStatus.READY_TO_SHIP, OrderStatus.CANCELLED): frozenset({"ADMIN", "RETAILER"}),
+    (OrderStatus.OUT_FOR_DELIVERY, OrderStatus.CANCELLED): frozenset({"ADMIN"}),
+    # 2026-12-10: a delivered bill can be cancelled by the office only.
+    (OrderStatus.DELIVERED, OrderStatus.CANCELLED): frozenset({"ADMIN"}),
 }
 
 _ALL_STATUSES: list[OrderStatus] = list(OrderStatus)
@@ -100,12 +103,12 @@ def test_every_ordered_pair_is_classified(frm, to):
     assert is_allowed == expected_allowed
 
 
-def test_exactly_six_pairs_are_allowed():
+def test_exactly_seven_pairs_are_allowed():
     """A future row addition to _MATRIX or _ALLOWED_TRANSITIONS must be a deliberate act,
-    caught by this count changing."""
+    caught by this count changing. Seventh: DELIVERED -> CANCELLED (2026-12-10)."""
     allowed_count = sum(1 for frm, to in _ALL_PAIRS if to in allowed_next_statuses(frm))
-    assert allowed_count == 6
-    assert len(_MATRIX) == 6
+    assert allowed_count == 7
+    assert len(_MATRIX) == 7
 
 
 _PAIR_ROLE_CASES = [
@@ -198,7 +201,6 @@ _FORBIDDEN_SAMPLE = [
     (OrderStatus.PENDING, OrderStatus.OUT_FOR_DELIVERY),
     (OrderStatus.READY_TO_SHIP, OrderStatus.DRIVER_ASSIGNED),
     (OrderStatus.DELIVERED, OrderStatus.READY_TO_SHIP),
-    (OrderStatus.DELIVERED, OrderStatus.CANCELLED),
     (OrderStatus.CANCELLED, OrderStatus.PENDING),
 ]
 
@@ -300,7 +302,7 @@ def _walk_order_to(db, order, driver, target, wm, drv_user):
         update_order_status(db, order.id, StatusUpdate(status="DELIVERED"), current_user=drv_user)
         return
     if target == OrderStatus.CANCELLED:
-        update_order_status(db, order.id, StatusUpdate(status="CANCELLED"), current_user=drv_user)
+        update_order_status(db, order.id, StatusUpdate(status="CANCELLED"), current_user=_user(db, EmployeeRole.ADMIN))
         return
     raise AssertionError(f"_walk_order_to cannot reach {target} via a real transition")
 
@@ -336,9 +338,9 @@ def test_happy_path_walks_the_full_chain_with_the_right_role_at_each_step(db):
 
 _CANCEL_CASES = [
     (OrderStatus.PENDING, EmployeeRole.RETAILER),
-    (OrderStatus.READY_TO_SHIP, EmployeeRole.WAREHOUSE_MANAGER),
+    (OrderStatus.READY_TO_SHIP, EmployeeRole.ADMIN),
     (OrderStatus.READY_TO_SHIP, EmployeeRole.RETAILER),
-    (OrderStatus.OUT_FOR_DELIVERY, EmployeeRole.DRIVER),
+    (OrderStatus.OUT_FOR_DELIVERY, EmployeeRole.ADMIN),
 ]
 
 
@@ -372,7 +374,8 @@ def test_cancel_is_reachable_from_every_non_terminal_status(db, from_status, act
 def test_driver_doorstep_refusal_restores_dispatched_stock_once(db):
     """The D1 business flow: the driver goes out, the retailer refuses at the doorstep, the
     goods come back. Single-threaded correctness baseline — the concurrent version is
-    plan 03-03's job, measured against these exact numbers (see SUMMARY.md)."""
+    plan 03-03's job, measured against these exact numbers (see SUMMARY.md). Since
+    2026-12-12 the office records the refusal; the rider cannot cancel."""
     dispatched_quantity = 5
     order, driver, _seed_user = _seed_dispatchable_order(db, quantity=dispatched_quantity)
     _dispatch(db, order, driver, _seed_user)
@@ -393,7 +396,9 @@ def test_driver_doorstep_refusal_restores_dispatched_stock_once(db):
     batch_remaining_before_cancel = batch.remaining_quantity
 
     drv_user = _user(db, EmployeeRole.DRIVER, employee_id=driver.id)
-    update_order_status(db, order.id, StatusUpdate(status="CANCELLED"), current_user=drv_user)
+    with pytest.raises(StatusTransitionForbiddenError):
+        update_order_status(db, order.id, StatusUpdate(status="CANCELLED"), current_user=drv_user)
+    update_order_status(db, order.id, StatusUpdate(status="CANCELLED"), current_user=_seed_user)
     db.refresh(inventory)
     db.refresh(batch)
 
@@ -631,7 +636,10 @@ def test_cancelling_an_accepted_order_releases_the_reservation(db):
     _walk_order_to(db, order, driver, OrderStatus.READY_TO_SHIP, wm, None)
     assert _stock(db, order).reserved_quantity == 5
 
-    update_order_status(db, order.id, StatusUpdate(status="CANCELLED"), current_user=wm)
+    # The warehouse manager accepts but no longer cancels (2026-12-12); the office does.
+    with pytest.raises(StatusTransitionForbiddenError):
+        update_order_status(db, order.id, StatusUpdate(status="CANCELLED"), current_user=wm)
+    update_order_status(db, order.id, StatusUpdate(status="CANCELLED"), current_user=_seed_user)
     db.refresh(order)
 
     assert order.status == OrderStatus.CANCELLED
@@ -640,16 +648,45 @@ def test_cancelling_an_accepted_order_releases_the_reservation(db):
     assert inventory.total_quantity == 50
 
 
-def test_delivered_order_cannot_be_cancelled_even_by_admin(client, db):
+def test_admin_cancels_a_delivered_order_and_its_stock_comes_back(client, db):
     from app.core.security import create_access_token
     order, driver, admin = _seed_dispatchable_order(db)
     wm = _user(db, EmployeeRole.WAREHOUSE_MANAGER)
     rider = _user(db, EmployeeRole.DRIVER, employee_id=driver.id)
     _walk_order_to(db, order, driver, OrderStatus.DELIVERED, wm, rider)
-    trail_count = db.query(OrderTrail).filter(OrderTrail.order_id == order.id).count()
-    headers = {"Authorization": f"Bearer {create_access_token({'user_id': admin.id, 'role': 'ADMIN'})}"}
-    response = client.patch(f"/orders/{order.id}/status", json={"status": "CANCELLED"}, headers=headers)
-    assert response.status_code == 400
+    assert _stock(db, order).total_quantity == 45
+    invoice_number = order.invoice.invoice_number
+
+    def cancel_as(user, role):
+        headers = {"Authorization": f"Bearer {create_access_token({'user_id': user.id, 'role': role})}"}
+        return client.patch(f"/orders/{order.id}/status", json={"status": "CANCELLED"}, headers=headers)
+
+    # Only the office: not the warehouse manager, not the rider who delivered it.
+    assert cancel_as(wm, "WAREHOUSE_MANAGER").status_code == 403
+    assert cancel_as(rider, "DRIVER").status_code == 403
+
+    assert cancel_as(admin, "ADMIN").status_code == 200
     db.refresh(order)
-    assert order.status == OrderStatus.DELIVERED
-    assert db.query(OrderTrail).filter(OrderTrail.order_id == order.id).count() == trail_count
+    assert order.status == OrderStatus.CANCELLED
+    assert _stock(db, order).total_quantity == 50
+    assert order.invoice.invoice_number == invoice_number
+
+
+def test_accepting_for_a_shop_without_a_state_says_so_and_changes_nothing(client, db):
+    from app.core.security import create_access_token
+    order, _driver, admin = _seed_dispatchable_order(db)
+    retailer = db.query(Retailer).filter(Retailer.id == order.to_entity_id).first()
+    retailer.state = None
+    db.commit()
+    headers = {"Authorization": f"Bearer {create_access_token({'user_id': admin.id, 'role': 'ADMIN'})}"}
+
+    response = client.patch(f"/orders/{order.id}/status", json={"status": "READY_TO_SHIP"}, headers=headers)
+
+    assert response.status_code == 400
+    assert response.json()["detail"].startswith(f"{retailer.name} has no state saved.")
+    # The request's own session is closed (rolled back) by get_db; this test shares it.
+    db.rollback()
+    db.refresh(order)
+    assert order.status == OrderStatus.PENDING
+    assert order.invoice is None
+    assert _stock(db, order).reserved_quantity == 0

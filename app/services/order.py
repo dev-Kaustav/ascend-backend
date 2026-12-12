@@ -73,11 +73,17 @@ _ALLOWED_TRANSITIONS: dict[tuple[OrderStatus, OrderStatus], frozenset[str]] = {
     # migration 0076 moved the orders that were in it back to READY_TO_SHIP).
     (OrderStatus.READY_TO_SHIP, OrderStatus.OUT_FOR_DELIVERY): frozenset({"WAREHOUSE_MANAGER"}),
     (OrderStatus.OUT_FOR_DELIVERY, OrderStatus.DELIVERED): frozenset({"DRIVER"}),
+    # 2026-12-12: among staff only the office cancels; the warehouse manager and the rider
+    # ("Refused at shop") no longer can.
     (OrderStatus.PENDING, OrderStatus.CANCELLED): frozenset({"ADMIN", "RETAILER"}),
     # Retailer included per amended D2 (2026-08-16): a retailer may cancel until the goods
     # leave — READY_TO_SHIP is accepted but not yet dispatched, so this is still self-serve.
-    (OrderStatus.READY_TO_SHIP, OrderStatus.CANCELLED): frozenset({"ADMIN", "WAREHOUSE_MANAGER", "RETAILER"}),
-    (OrderStatus.OUT_FOR_DELIVERY, OrderStatus.CANCELLED): frozenset({"DRIVER", "ADMIN"}),
+    (OrderStatus.READY_TO_SHIP, OrderStatus.CANCELLED): frozenset({"ADMIN", "RETAILER"}),
+    (OrderStatus.OUT_FOR_DELIVERY, OrderStatus.CANCELLED): frozenset({"ADMIN"}),
+    # 2026-12-10: the office can cancel a delivered bill (a wrong or duplicate bill). Admin only.
+    # The dispatched stock comes back like any cancel after dispatch; the invoice is kept and any
+    # payment is left for metrics.cancelled_money to put right.
+    (OrderStatus.DELIVERED, OrderStatus.CANCELLED): frozenset({"ADMIN"}),
 }
 
 

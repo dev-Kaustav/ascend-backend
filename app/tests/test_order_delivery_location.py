@@ -183,13 +183,17 @@ def test_a_fix_too_fuzzy_to_identify_a_shop_is_discarded_not_stored(db):
 
 def test_location_is_ignored_on_transitions_that_are_not_a_delivery(db):
     """Only arriving at the shop means anything. A dispatch scan from the warehouse does not."""
-    order, retailer, driver_user = _seed(db, SHOP_LAT, SHOP_LNG)
+    order, retailer, _driver_user = _seed(db, SHOP_LAT, SHOP_LNG)
+    # Only the office cancels (2026-12-12).
+    admin = User(email=f"geo-cancel-admin-{order.id}@ascend.com", password_hash="x", role=EmployeeRole.ADMIN)
+    db.add(admin)
+    db.commit()
 
     update_order_status(
         db,
         order.id,
         StatusUpdate(status="CANCELLED", latitude=SHOP_LAT, longitude=SHOP_LNG),
-        current_user=driver_user,
+        current_user=admin,
     )
 
     assert _rows(db, retailer) == []

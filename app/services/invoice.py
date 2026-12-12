@@ -14,7 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.models import Brand, CompanyProfile, Invoice, InvoiceLine, Retailer, SKU, Warehouse
-from app.models.enums import InvoiceStatus, InvoiceType, SupplyType
+from app.models.enums import INDIAN_STATES, InvoiceStatus, InvoiceType, SupplyType
 from app.models.invoice import DEFAULT_UQC
 from app.services.finance import calculate_order_item_totals, delivery_charge_totals, _round_money
 from app.services.invoice_pdf import render_invoice_pdf
@@ -285,6 +285,13 @@ def issue_invoice_for_order(
     inter_state = _is_inter_state(warehouse, retailer)
 
     buyer_name = retailer.name if retailer and retailer.name else f"Retailer {order.to_entity_id}"
+    # Place of supply is required on every invoice and comes from the shop's state. A shop saved
+    # without one used to surface here as a bare database error on Accept.
+    if _registered_shop_state(retailer) not in INDIAN_STATES:
+        raise ValueError(
+            f"{buyer_name} has no state saved. Add the shop's state under Retailers, then try again: "
+            "the invoice's place of supply comes from it."
+        )
     buyer_gstin = getattr(retailer, "gst_number", None)
     buyer_state = getattr(retailer, "state", None)
     buyer_address = ", ".join(filter(None, [

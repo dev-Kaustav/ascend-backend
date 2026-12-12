@@ -347,19 +347,18 @@ def test_restore_from_out_for_delivery_returns_the_goods_and_keeps_the_allocatio
     assert len(rows) == 1, "restore must keep its OrderItemBatch rows — they record a real shipment"
 
 
-def test_delivered_cancellation_is_rejected_without_restoring_stock(db):
+def test_delivered_cancellation_restores_stock_and_keeps_the_shipment_record(db):
     ids = _seed(db, batch_quantity=10)
     order = _place_order(db, ids, quantity=4)
     _ready_to_ship(db, order, ids["driver"], ids["admin"])
     _dispatch(db, order, ids["admin"])
     _deliver(db, order, ids["admin"])
-    with pytest.raises(ValueError, match="Invalid status transition"):
-        _cancel(db, order, ids["admin"])
+    _cancel(db, order, ids["admin"])
 
     inventory = db.query(Inventory).filter(Inventory.sku_id == ids["sku_id"]).first()
     batch = db.query(SKUBatch).filter(SKUBatch.id == ids["batch_id"]).first()
-    assert inventory.total_quantity == 6
-    assert batch.remaining_quantity == 6
+    assert inventory.total_quantity == 10
+    assert batch.remaining_quantity == 10
     assert inventory.reserved_quantity == 0
     assert batch.reserved_quantity == 0
 
@@ -368,8 +367,8 @@ def test_delivered_cancellation_is_rejected_without_restoring_stock(db):
         .filter(InventoryTransaction.sku_id == ids["sku_id"], InventoryTransaction.transaction_type == TransactionType.RETURN)
         .all()
     )
-    assert return_txns == []
-    assert order.status == OrderStatus.DELIVERED
+    assert [t.quantity for t in return_txns] == [4]
+    assert order.status == OrderStatus.CANCELLED
 
     rows = _order_item_batches(db, order.id)
     assert len(rows) == 1

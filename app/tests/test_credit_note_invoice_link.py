@@ -152,12 +152,10 @@ def test_creating_a_credit_note_does_not_modify_the_invoice(db):
 
 def test_cancelling_after_dispatch_leaves_the_invoice_and_a_credit_note_is_the_reversal(db):
     # D-01: "cancelling after dispatch is a credit-note case, not an invoice deletion."
-    # DELIVERED has no CANCELLED transition in the current state machine (only
-    # RETURNED — order-status hardening is Phase 3's scope, not this plan's), and
-    # create_credit_note requires DELIVERED. So the reversal *is* the credit note
-    # created against the delivered order — there is no separate CANCELLED status flip
-    # in this codebase's real lifecycle. That is exactly the property this test proves:
-    # the invoice is untouched, and the credit note is the trace of the reversal.
+    # create_credit_note requires DELIVERED, so a credit note is raised against the
+    # delivered order. This test proves the invoice is untouched and the credit note is
+    # the trace of the reversal. (An admin can also cancel a delivered order outright,
+    # since 2026-12-10; that too leaves the invoice in place.)
     order, sku_id = _seed_delivered_order(db, quantity=3)
     invoice = order.invoice
     invoice_id = invoice.id
