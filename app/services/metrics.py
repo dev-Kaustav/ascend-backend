@@ -22,7 +22,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from sqlalchemy import and_, func
 from sqlalchemy.orm import Session, joinedload
 
-from app.models import SKU, Account, Beat, CreditNote, Employee, Inventory, InventoryTransaction, Invoice, Order, OrderItem, Retailer, SKUBatch, Warehouse
+from app.models import SKU, Account, Beat, Brand, CreditNote, Employee, Inventory, InventoryTransaction, Invoice, Order, OrderItem, Retailer, SKUBatch, Warehouse
 from app.models.enums import OrderStatus
 from app.services.finance import calculate_credit_note_totals, calculate_order_outstanding, calculate_order_totals
 
@@ -580,8 +580,10 @@ def stock_overview(db: Session, warehouse_id=None, from_date=None, to_date=None)
     period_days = max(1, (end - start).days + 1)
     flow = _summary(db, parse_date(from_date, False), parse_date(to_date, True), warehouse_id, None, None)
     warehouse_names = dict(db.query(Warehouse.id, Warehouse.name))
+    brand_names = dict(db.query(Brand.id, Brand.name))
     rows = {sku.id: {
         "sku_id": sku.id, "name": sku.name, "code": sku.code, "image_url": sku.image_url,
+        "brand_id": sku.brand_id, "brand_name": brand_names.get(sku.brand_id),
         "on_hand": 0, "reserved": 0, "available": 0, "expired": 0,
         "received": 0, "dispatched": 0, "returned": 0,
         "unit_cost": float(sku.distributor_landing_price) if sku.distributor_landing_price is not None else None,

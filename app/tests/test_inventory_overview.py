@@ -40,6 +40,7 @@ def test_includes_never_stocked_and_uses_allocator_availability(db):
     assert row["days_left"] == 4.2
     assert [batch["remaining"] for batch in row["batches"]] == [10, 30]
     assert row["value"] == 400
+    assert row["brand_name"] == "Stock overview brand"
     assert result["totals"]["dispatched"] == 60
     assert result["last_movement_at"].date() == date(2026, 10, 5)
 
