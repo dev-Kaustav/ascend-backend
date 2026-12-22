@@ -394,8 +394,8 @@ def test_serialized_shape_is_stable(db):
     item_out = result["items"][0]
     assert item_out["sku_name"] == sku.name
     assert item_out["hsn_code"] == "1234"
-    assert item_out["taxable_value"] == Decimal("246.00")
-    assert item_out["gst_amount"] == Decimal("54.00")
+    assert item_out["taxable_value"] == Decimal("254.24")
+    assert item_out["gst_amount"] == Decimal("45.76")
     assert item_out["line_total"] == Decimal("300.00")
 
     assert len(result["payments"]) == 1

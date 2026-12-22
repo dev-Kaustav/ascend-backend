@@ -21,7 +21,7 @@ _seed_counter = itertools.count()
 
 
 def _dispatched_order(db, warehouse_state="Delhi", retailer_state="Delhi",
-                       sgst_percent=9, cgst_percent=9, igst_percent=18, quantity=2, unit_price=100):
+                       sgst_percent=9, cgst_percent=9, igst_percent=18, quantity=2, unit_price=100, discount_amount=0):
     """Seed a real Warehouse/Retailer/SKU/batch/inventory/user, create an order and
     drive it to OUT_FOR_DELIVERY. Returns (order, invoice)."""
     n = next(_seed_counter)
@@ -55,7 +55,7 @@ def _dispatched_order(db, warehouse_state="Delhi", retailer_state="Delhi",
         OrderCreate(
             retailer_id=retailer.id,
             warehouse_id=warehouse.id,
-            items=[OrderItemCreate(sku_id=sku.id, quantity=quantity, unit_price=unit_price, discount_amount=0)],
+            items=[OrderItemCreate(sku_id=sku.id, quantity=quantity, unit_price=unit_price, discount_amount=discount_amount)],
         ),
         user,
     )
@@ -364,3 +364,55 @@ def test_hostile_markup_is_rendered_deterministically():
     for inv in (a, b):
         inv.buyer_name = HOSTILE
     assert render_invoice_pdf(a).getvalue() == render_invoice_pdf(b).getvalue()
+
+
+def test_discounted_mrp_invoice_extracts_included_gst(db):
+    _, invoice = _dispatched_order(
+        db, sgst_percent=2.5, cgst_percent=2.5, igst_percent=5,
+        quantity=6, unit_price=60, discount_amount=90,
+    )
+    line = invoice.lines[0]
+    assert line.taxable_value == Decimal("257.14")
+    assert line.cgst_amount == line.sgst_amount == Decimal("6.43")
+    assert line.total_tax_amount == Decimal("12.86")
+    assert line.line_total == invoice.grand_total == Decimal("270.00")
+    assert invoice.taxable_value == Decimal("257.14")
+    assert invoice.total_tax_amount == Decimal("12.86")
+
+    pdf, _ = regenerate_invoice_pdf(db, invoice)
+    text = _decoded_page_text(pdf.getvalue())
+    for amount in (b"257.14", b"6.43", b"270.00"):
+        assert amount in text
+
+
+def test_legacy_gst_repair_uses_frozen_invoice_values(db):
+    from scripts.repair_inclusive_gst import plan_repairs
+
+    order, invoice = _dispatched_order(
+        db, sgst_percent=2.5, cgst_percent=2.5, igst_percent=5,
+        quantity=6, unit_price=60, discount_amount=90,
+    )
+    legacy = {
+        "taxable_value": Decimal("256.50"),
+        "total_tax_amount": Decimal("13.50"),
+        "cgst_amount": Decimal("6.75"),
+        "sgst_amount": Decimal("6.75"),
+    }
+    db.execute(InvoiceLine.__table__.update().where(InvoiceLine.invoice_id == invoice.id).values(**legacy))
+    db.execute(Invoice.__table__.update().where(Invoice.id == invoice.id).values(**legacy))
+    # The order may have changed after issue. The original billed total and rates win.
+    order.items[0].unit_price = Decimal("100.00")
+    db.commit()
+    db.expire_all()
+
+    repairs = plan_repairs(db)
+    assert len(repairs) == 1
+    repair = repairs[0]
+    assert repair["grand_total"] == Decimal("270.00")
+    assert repair["before"]["total_tax_amount"] == Decimal("13.50")
+    assert repair["after"]["taxable_value"] == Decimal("257.14")
+    assert repair["after"]["total_tax_amount"] == Decimal("12.86")
+    assert repair["lines"][0]["after"]["cgst_amount"] == Decimal("6.43")
+    assert repair["lines"][0]["after"]["sgst_amount"] == Decimal("6.43")
+    assert len(repair["after"]["pdf_sha256"]) == 64
+    assert invoice.total_tax_amount == Decimal("13.50")  # dry run

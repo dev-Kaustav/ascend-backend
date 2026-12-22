@@ -74,7 +74,7 @@ def test_invoice_snapshot_populates_every_inv02_field(db):
     assert line1.quantity == 2
     assert line1.uqc == "PCS"
     assert line1.unit_rate == Decimal("100.00")
-    assert line1.taxable_value == Decimal("190.00")
+    assert line1.taxable_value == Decimal("190.48")
     assert line1.line_total == Decimal("200.00")
 
     assert line2.description == "SKU Two"
@@ -82,7 +82,7 @@ def test_invoice_snapshot_populates_every_inv02_field(db):
     assert line2.quantity == 3
     assert line2.uqc == "PCS"
     assert line2.unit_rate == Decimal("50.00")
-    assert line2.taxable_value == Decimal("132.00")
+    assert line2.taxable_value == Decimal("133.93")
     assert line2.line_total == Decimal("150.00")
 
 

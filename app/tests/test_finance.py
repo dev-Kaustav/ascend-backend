@@ -2,7 +2,7 @@ from decimal import Decimal
 
 from app.models import Order, OrderItem, OrderItemTax, Brand, SKU
 from app.models.enums import OrderStatus
-from app.services.finance import calculate_order_totals
+from app.services.finance import calculate_credit_note_totals, calculate_order_totals
 
 
 def test_order_totals_treat_gst_as_included_in_discounted_mrp(db):
@@ -35,11 +35,9 @@ def test_order_totals_treat_gst_as_included_in_discounted_mrp(db):
 
     totals = calculate_order_totals(order)
 
-    # Exact Decimal arithmetic: 423 * 5% = 21.15 exactly, no rounding drift,
-    # so this is an exact comparison rather than a tolerance-based one now
-    # that calculate_order_totals returns Decimal end-to-end.
-    assert totals["gst_amount"] == Decimal("21.15")
-    assert totals["taxable_value"] == Decimal("401.85")
+    # 423 includes GST: 423 * 5 / 105 = 20.142857...
+    assert totals["gst_amount"] == Decimal("20.14")
+    assert totals["taxable_value"] == Decimal("402.86")
     assert totals["grand_total"] == Decimal("423.00")
 
 
@@ -107,3 +105,21 @@ def test_pack_line_falls_back_to_pieces_when_packs_do_not_fit():
     assert pack_line(loose, 12) == none  # 2.5 packs
     uneven = SimpleNamespace(quantity=Decimal("36"), unit_price=Decimal("10"), discount_amount=Decimal("0.01"), taxes=[])
     assert pack_line(uneven, 12) == none  # 359.99 / 3 does not divide to the paisa
+
+
+def test_credit_note_extracts_gst_from_inclusive_refund():
+    from types import SimpleNamespace
+
+    item = SimpleNamespace(sku_id=1, quantity=6, unit_price=Decimal("45.00"))
+    order_item = SimpleNamespace(sku_id=1, taxes=[
+        SimpleNamespace(rate=Decimal("2.50")),
+        SimpleNamespace(rate=Decimal("2.50")),
+    ])
+    note = SimpleNamespace(items=[item], order=SimpleNamespace(items=[order_item]))
+
+    assert calculate_credit_note_totals(note) == {
+        "taxable_value": Decimal("257.14"),
+        "gst_amount": Decimal("12.86"),
+        "subtotal": Decimal("270.00"),
+        "grand_total": Decimal("270.00"),
+    }

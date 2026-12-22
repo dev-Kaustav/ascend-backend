@@ -23,13 +23,9 @@ def _as_decimal(value) -> Decimal:
 
 
 def inclusive_tax_amount(inclusive_value, total_rate) -> Decimal:
-    """GST on a GST-inclusive amount at `total_rate` percent.
-
-    The single site of the formula (D-33): order item lines and the delivery charge both call it,
-    so a chartered-accountant correction (STATE.md flags whether this should back-compute the tax
-    out of an inclusive value) changes one function.
-    """
-    return _round_money(_as_decimal(inclusive_value) * (_as_decimal(total_rate) / 100))
+    """Extract GST already included in an amount at `total_rate` percent."""
+    rate = _as_decimal(total_rate)
+    return _round_money(_as_decimal(inclusive_value) * rate / (100 + rate))
 
 
 def _order_item_taxable_value(item) -> Decimal:
@@ -141,7 +137,7 @@ def calculate_credit_note_totals(credit_note: CreditNote) -> dict:
     gst_amount = ZERO
     for item in credit_note.items:
         inclusive_value = item.quantity * item.unit_price
-        item_gst = _round_money(inclusive_value * (rates.get(item.sku_id, ZERO) / 100))
+        item_gst = inclusive_tax_amount(inclusive_value, rates.get(item.sku_id, ZERO))
         taxable_value += _round_money(max(inclusive_value - item_gst, ZERO))
         gst_amount += item_gst
     taxable_value = _round_money(taxable_value)

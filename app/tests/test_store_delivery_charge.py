@@ -70,14 +70,15 @@ def test_inclusive_tax_amount_is_the_formula_order_items_use():
             "taxes": [type("T", (), {"rate": D("12")})()],
         },
     )()
-    assert inclusive_tax_amount(D("36.00"), D("12")) == finance._order_item_tax_amount(item) == D("4.32")
+    assert inclusive_tax_amount(D("36.00"), D("12")) == finance._order_item_tax_amount(item) == D("3.86")
 
 
 def test_delivery_charge_totals_split_the_inclusive_charge_exactly():
     order = type("O", (), {"delivery_charge": D("36.00"), "delivery_charge_gst_rate": D("12.00")})()
     totals = delivery_charge_totals(order)
     assert totals["line_total"] == D("36.00")
-    assert totals["gst_amount"] == inclusive_tax_amount(D("36.00"), D("12.00"))
+    assert totals["gst_amount"] == D("3.86")
+    assert totals["taxable_value"] == D("32.14")
     assert totals["taxable_value"] + totals["gst_amount"] == D("36.00")
 
 
@@ -391,7 +392,7 @@ def test_orders_without_a_charge_total_exactly_as_before(client, db):
     assert order.delivery_charge == D("0.00")
     totals = calculate_order_totals(order)
     assert totals["grand_total"] == D("1000.00")
-    assert totals["gst_amount"] == D("120.00")
+    assert totals["gst_amount"] == D("107.14")
 
 
 # --- Task 2: rupees in the quote and order views, ops totals, never the percentage ---------------------
