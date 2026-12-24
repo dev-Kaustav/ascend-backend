@@ -68,6 +68,7 @@ class Order(Base):
     payments = relationship("Account", back_populates="order", cascade="all, delete-orphan", lazy="selectin")
     trails = relationship("OrderTrail", backref="order", cascade="all, delete-orphan", order_by="(OrderTrail.created_at, OrderTrail.id)")
     invoice = relationship("Invoice", back_populates="order", uselist=False, lazy="selectin")
+    shop_credit_entries = relationship("ShopCreditEntry", back_populates="order", lazy="selectin")
 
     @property
     def invoice_number(self):

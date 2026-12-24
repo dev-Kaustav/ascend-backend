@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 from app.db.session import get_db
 from app.services.order import create_outgoing_order, order_form_lookups, update_order_status, get_order_detail, get_order_invoice_view, get_order_for_invoice_pdf, InsufficientStockError, RetailerAccessError, StatusTransitionForbiddenError, OrderNotFoundError, OrderScopeError
 from app.services.invoice_pdf import regenerate_invoice_pdf
-from app.services.order import issue_missing_order_invoice
+from app.services.order import get_fulfilment_preview, issue_missing_order_invoice
 from app.services.admin import get_orders_page
 from app.schemas.order import OrderCreate, OrderResponse, StatusUpdate, InvoiceView, OrderListPage
 from app.core.deps import require_roles
@@ -79,22 +79,38 @@ def order_form_lookups_endpoint(
 @router.get("/availability")
 def order_stock_availability(
     warehouse_id: int = Query(..., ge=1),
-    sku_ids: str = Query(...),
+    sku_ids: str | None = Query(None),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles("ADMIN", "ACCOUNTANT", "SALESMAN", "WAREHOUSE_MANAGER")),
 ):
-    """What the order form shows beside each line before it is submitted (INVT-07).
+    """What the order form shows beside each product while booking: available to promise, i.e.
+    stock less what other pending orders already ask for (inventory.promisable_quantities).
+    `sku_ids` left out returns every SKU with stock or demand here; a SKU absent reads as 0.
 
-    Read-only and never cached by the client: the number is only useful if it is the one
-    the allocator would honour at this instant. It is advisory — POST /orders re-checks
-    under FOR UPDATE and remains the authority.
+    Read-only and never cached by the client. Advisory: nothing is held at booking, and
+    acceptance allocates under row locks and remains the authority.
     """
     try:
-        ids = [int(value) for value in sku_ids.split(",") if value.strip()]
+        ids = None if sku_ids is None else [int(value) for value in sku_ids.split(",") if value.strip()]
     except ValueError:
         raise HTTPException(status_code=400, detail="sku_ids must be a comma-separated list of ids")
-    available = inventory_service.available_quantities(db, warehouse_id, ids)
-    return {"warehouse_id": warehouse_id, "available": {str(sku_id): available.get(sku_id, 0) for sku_id in ids}}
+    available = inventory_service.promisable_quantities(db, warehouse_id, ids)
+    return {"warehouse_id": warehouse_id, "available": {str(sku_id): available.get(sku_id, 0) for sku_id in (ids if ids is not None else available)}}
+
+
+@router.get("/{order_id}/fulfilment")
+def order_fulfilment_preview(
+    order_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("ADMIN", "WAREHOUSE_MANAGER")),
+):
+    """Before accepting: what each line can be supplied with right now, in whole packs."""
+    try:
+        return get_fulfilment_preview(db, order_id, current_user)
+    except OrderNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except OrderScopeError as e:
+        raise HTTPException(status_code=403, detail=str(e))
 
 
 @router.get("/{order_id}", response_model=OrderResponse)

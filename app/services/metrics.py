@@ -22,7 +22,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from sqlalchemy import and_, func
 from sqlalchemy.orm import Session, joinedload
 
-from app.models import SKU, Account, Beat, Brand, CreditNote, Employee, Inventory, InventoryTransaction, Invoice, Order, OrderItem, Retailer, SKUBatch, Warehouse
+from app.models import SKU, Account, Beat, Brand, CreditNote, Employee, Inventory, InventoryTransaction, Invoice, Order, OrderItem, Retailer, ShopCreditEntry, SKUBatch, Warehouse
 from app.models.enums import OrderStatus
 from app.services.finance import calculate_credit_note_totals, calculate_order_outstanding, calculate_order_totals
 
@@ -481,11 +481,56 @@ def cancelled_money(db: Session) -> dict:
         db.query(func.count(func.distinct(Account.order_id))).join(Order, Order.id == Account.order_id).filter(cancelled).scalar() or 0
     )
     invoices = db.query(func.count(Invoice.id)).join(Order, Order.id == Invoice.order_id).filter(cancelled).scalar() or 0
+    # Cash a short supply already moved to the shop's credit is not money to put right again.
+    moved_to_credit = (
+        db.query(func.coalesce(func.sum(ShopCreditEntry.amount), 0))
+        .join(Order, Order.id == ShopCreditEntry.order_id)
+        .filter(cancelled, ShopCreditEntry.amount > 0)
+        .scalar()
+    )
     return {
         "orders": orders_with_payments,
         "payments": payments_count or 0,
-        "payments_total": round(float(payments_total or 0), 2),
+        "payments_total": round(float(payments_total or 0) - float(moved_to_credit or 0), 2),
         "invoices": invoices,
+    }
+
+
+def shop_credit(db: Session) -> dict:
+    """Shop credit: cash shops paid beyond their bills (a short supply after cash was collected),
+    held until their next bill uses it. Each shop's balance is the sum of its ledger rows; the
+    movements are every row, newest first, with the bill it came from or went to.
+
+    Not a GST credit note: no invoice was overstated (a short supply is invoiced for what went out),
+    so this is the shop's advance, not a reduction of a supply."""
+    entries = db.query(ShopCreditEntry).order_by(ShopCreditEntry.created_at.desc(), ShopCreditEntry.id.desc()).all()
+    shops = names_by_id(db, Retailer, (entry.retailer_id for entry in entries))
+    invoice_numbers = dict(
+        db.query(Invoice.order_id, Invoice.invoice_number).filter(Invoice.order_id.in_({entry.order_id for entry in entries})).all()
+    ) if entries else {}
+    balances = {}
+    for entry in entries:
+        balances[entry.retailer_id] = balances.get(entry.retailer_id, 0) + float(entry.amount)
+    return {
+        "total": round(sum(balance for balance in balances.values() if balance > 0), 2),
+        "shops": sorted(
+            ({"retailer_id": rid, "retailer_name": shops.get(rid), "balance": round(balance, 2)}
+             for rid, balance in balances.items() if round(balance, 2) > 0),
+            key=lambda row: -row["balance"],
+        ),
+        "movements": [
+            {
+                "id": entry.id,
+                "created_at": entry.created_at,
+                "retailer_id": entry.retailer_id,
+                "retailer_name": shops.get(entry.retailer_id),
+                "order_id": entry.order_id,
+                "invoice_number": invoice_numbers.get(entry.order_id),
+                "amount": round(float(entry.amount), 2),
+                "note": entry.note,
+            }
+            for entry in entries
+        ],
     }
 
 

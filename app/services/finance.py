@@ -153,6 +153,12 @@ def calculate_credit_note_totals(credit_note: CreditNote) -> dict:
 
 
 def calculate_order_outstanding(order: Order) -> Decimal:
+    return _round_money(max(order_balance(order), ZERO))
+
+
+def order_balance(order: Order) -> Decimal:
+    """What the order still owes; negative when more was paid than the bill (a short supply after
+    cash was collected). Shop credit moved off the order adds back, credit spent on it takes off."""
     order_totals = calculate_order_totals(order)
     # Payments appended to `order.payments` in the same transaction (e.g.
     # create_payment, before flush) may still hold the raw Python value
@@ -167,5 +173,5 @@ def calculate_order_outstanding(order: Order) -> Decimal:
     for credit_note in order.credit_notes:
         if getattr(credit_note, "applies_to_outstanding", True):
             credit_total += calculate_credit_note_totals(credit_note)["grand_total"]
-    outstanding = order_totals["grand_total"] - payments_total - credit_total
-    return _round_money(max(outstanding, ZERO))
+    shop_credit = sum((_round_money(entry.amount) for entry in getattr(order, "shop_credit_entries", None) or []), ZERO)
+    return _round_money(order_totals["grand_total"] - payments_total - credit_total + shop_credit)

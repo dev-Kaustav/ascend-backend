@@ -18,14 +18,17 @@ from app.models import (
     CreditNote,
     Employee,
     SKU,
+    ShopCreditEntry,
     Warehouse,
 )
 from app.models.user import User
 from app.schemas.order import OrderCreate, StatusUpdate
 from app.models.enums import OrderStatus, TransactionType, PaymentStatus, PaymentMode
 from app.services.finance import (
+    ZERO,
     calculate_order_item_totals,
     calculate_order_outstanding,
+    order_balance,
     calculate_order_totals,
     pack_line,
     _round_money,
@@ -334,13 +337,59 @@ def _insufficient_stock_message(db: Session, sku_id: int, warehouse_id: int, req
     return f"{message} {expired_units} expired unit(s) are excluded from the available figure."
 
 
-def _reserve_inventory_for_order(db: Session, order: Order):
+def _whole_packs(sku: SKU | None, pieces: int) -> int:
+    """`pieces` rounded down to whole packs: a short line supplies full ladis only."""
+    size = getattr(sku, "units_per_pack", None) or 1
+    return (max(pieces, 0) // size) * size
+
+
+def _allocatable_batches(db: Session, sku_id: int, warehouse_id: int, as_of: date):
+    """The SKU's batches the allocator may draw on, earliest expiry first, locked."""
+    return (
+        db.query(SKUBatch)
+        .filter(
+            and_(
+                SKUBatch.sku_id == sku_id,
+                SKUBatch.warehouse_id == warehouse_id,
+                SKUBatch.remaining_quantity > SKUBatch.reserved_quantity,
+                inventory_service.allocatable_batch_criterion(as_of),
+            )
+        )
+        .order_by(SKUBatch.expiry_date.is_(None), SKUBatch.expiry_date.asc())
+        .with_for_update()
+        .all()
+    )
+
+
+def _supply_less(item: OrderItem, supplied: int):
+    """Cut a line to what can be supplied. The discount was agreed for the whole line, so it shrinks
+    in proportion: a third of the pieces carries a third of the discount."""
+    if item.ordered_quantity is None:
+        item.ordered_quantity = item.quantity
+    if item.quantity:
+        item.discount_amount = _round_money(Decimal(item.discount_amount or 0) * supplied / item.quantity)
+    item.quantity = supplied
+
+
+def _reserve_inventory_for_order(db: Session, order: Order, allow_partial: bool = False) -> list[dict]:
+    """Reserve stock for every line, from the earliest-expiring allocatable batches.
+
+    Without `allow_partial` a line that cannot be covered refuses the whole order, naming the SKU,
+    warehouse and allocatable count. With it, each short line is cut to what is in stock in whole
+    packs (the rest is not supplied) and its discount scales with it; an order with nothing in stock
+    is still refused. Returns the lines that were cut, for the trail.
+
+    Inventory and batch rows are locked (FOR UPDATE) before they are read, so two acceptances
+    competing for the same stock run one after the other and the second sees what the first took.
+    """
     warehouse_id = order.from_entity_id
     # Resolved once per call, not once per batch, so a call that straddles
     # midnight cannot allocate against two different definitions of "today"
     # within a single order (D1).
     as_of = inventory_service.current_business_date()
-    for item in order.items:
+    skus = {sku.id: sku for sku in db.query(SKU).filter(SKU.id.in_([i.sku_id for i in order.items])).all()} if order.items else {}
+    shortages = []
+    for item in sorted(order.items, key=lambda i: i.id):
         allocated_qty = sum(batch.quantity for batch in item.order_item_batches)
         if allocated_qty >= item.quantity:
             continue
@@ -348,58 +397,70 @@ def _reserve_inventory_for_order(db: Session, order: Order):
             Inventory.sku_id == item.sku_id,
             Inventory.warehouse_id == warehouse_id
         ).with_for_update().first()
-        available_inventory = (inventory.total_quantity or 0) - (inventory.reserved_quantity or 0) if inventory else 0
-        # This aggregate pre-check counts expired units, so an order can pass
-        # here and still run out of allocatable batches below. That stays true
-        # (D5): the batch loop's "remaining_qty > 0" check is the authority on
-        # availability, and this remains a cheap early-out costing no extra
-        # query per item. What changed (INVT-07) is that the refusal no longer
-        # hides which SKU, which warehouse, and how much was actually
-        # allocatable — that lookup runs only on the failing path.
-        if not inventory or available_inventory < item.quantity:
-            raise InsufficientStockError(_insufficient_stock_message(
-                db, item.sku_id, warehouse_id, item.quantity,
-                available_inventory if inventory else 0, as_of,
-            ))
-
-        batches = (
-            db.query(SKUBatch)
-            .filter(
-                and_(
-                    SKUBatch.sku_id == item.sku_id,
-                    SKUBatch.warehouse_id == warehouse_id,
-                    SKUBatch.remaining_quantity > SKUBatch.reserved_quantity,
-                    inventory_service.allocatable_batch_criterion(as_of),
-                )
-            )
-            .order_by(SKUBatch.expiry_date.is_(None), SKUBatch.expiry_date.asc())
-            .with_for_update()
-            .all()
-        )
-        remaining_qty = item.quantity
+        batches = _allocatable_batches(db, item.sku_id, warehouse_id, as_of) if inventory else []
+        # The batch sum, not Inventory.total - reserved: that counts expired units (D5).
+        allocatable = sum((b.remaining_quantity or 0) - (b.reserved_quantity or 0) for b in batches)
+        needed = item.quantity - allocated_qty
+        if allocatable < needed:
+            if not allow_partial:
+                raise InsufficientStockError(_insufficient_stock_message(
+                    db, item.sku_id, warehouse_id, item.quantity, allocated_qty + allocatable, as_of,
+                ))
+            supplied = _whole_packs(skus.get(item.sku_id), allocated_qty + allocatable)
+            shortages.append({"sku_id": item.sku_id, "ordered": item.quantity, "supplied": supplied})
+            _supply_less(item, supplied)
+            needed = supplied - allocated_qty
         for batch in batches:
-            if remaining_qty <= 0:
+            if needed <= 0:
                 break
-            available_batch = (batch.remaining_quantity or 0) - (batch.reserved_quantity or 0)
-            allocate_qty = min(remaining_qty, available_batch)
+            allocate_qty = min(needed, (batch.remaining_quantity or 0) - (batch.reserved_quantity or 0))
             if allocate_qty <= 0:
                 continue
-            order_item_batch = OrderItemBatch(
-                order_item_id=item.id,
-                batch_id=batch.id,
-                quantity=allocate_qty
-            )
-            db.add(order_item_batch)
+            db.add(OrderItemBatch(order_item_id=item.id, batch_id=batch.id, quantity=allocate_qty))
             batch.reserved_quantity = (batch.reserved_quantity or 0) + allocate_qty
             inventory.reserved_quantity = (inventory.reserved_quantity or 0) + allocate_qty
-            remaining_qty -= allocate_qty
-        if remaining_qty > 0:
-            # item.quantity - remaining_qty is exactly what the batches could supply, so
-            # the true allocatable figure is already in hand — no query needed for it.
-            raise InsufficientStockError(_insufficient_stock_message(
-                db, item.sku_id, warehouse_id, item.quantity,
-                item.quantity - remaining_qty, as_of,
-            ))
+            needed -= allocate_qty
+    if allow_partial and order.items and not any(item.quantity for item in order.items):
+        raise InsufficientStockError("Nothing on this order is in stock at this warehouse. Cancel it or receive stock first.")
+    return shortages
+
+
+def fulfilment_preview(db: Session, order: Order) -> dict:
+    """What accepting the order would supply right now, line by line, without locking or changing
+    anything. Acceptance recomputes under locks, so this is a forecast: stock taken in between is
+    reflected when the order is actually accepted."""
+    warehouse_id = order.from_entity_id
+    sku_ids = [item.sku_id for item in order.items]
+    skus = {sku.id: sku for sku in db.query(SKU).filter(SKU.id.in_(sku_ids)).all()} if sku_ids else {}
+    available = inventory_service.available_quantities(db, warehouse_id, sku_ids)
+    lines = []
+    for item in sorted(order.items, key=lambda i: i.id):
+        sku = skus.get(item.sku_id)
+        allocated = sum(batch.quantity for batch in item.order_item_batches)
+        can_supply = item.quantity if allocated + available.get(item.sku_id, 0) >= item.quantity else _whole_packs(sku, allocated + available.get(item.sku_id, 0))
+        lines.append({
+            "order_item_id": item.id,
+            "sku_id": item.sku_id,
+            "sku_name": sku.name if sku else None,
+            "pack_type": sku.pack_type if sku else None,
+            "units_per_pack": sku.units_per_pack if sku else None,
+            "ordered": item.quantity,
+            "can_supply": can_supply,
+        })
+    supplied_total = ZERO
+    for item, line in zip(sorted(order.items, key=lambda i: i.id), lines):
+        if item.quantity:
+            line_total = calculate_order_item_totals(item)["line_total"]
+            supplied_total += _round_money(line_total * line["can_supply"] / item.quantity)
+    return {
+        "order_id": order.id,
+        "complete": all(line["can_supply"] >= line["ordered"] for line in lines),
+        "nothing_in_stock": bool(lines) and not any(line["can_supply"] for line in lines),
+        "lines": lines,
+        "order_total": float(calculate_order_totals(order)["grand_total"]),
+        "supplied_total": float(_round_money(supplied_total + _round_money(order.delivery_charge or 0))),
+    }
+
 
 def _dispatch_reserved_inventory(db: Session, order: Order):
     if not _is_outgoing_order(order):
@@ -583,6 +644,59 @@ def record_salesman_cash(db: Session, order_id: int, collection, current_user):
     return payment
 
 
+def shop_credit_available(db: Session, retailer_id: int) -> Decimal:
+    """The shop's unspent credit: the sum of its ledger rows."""
+    total = db.query(func.coalesce(func.sum(ShopCreditEntry.amount), 0)).filter(ShopCreditEntry.retailer_id == retailer_id).scalar()
+    return _round_money(total or 0)
+
+
+def _credit_entry(order: Order, amount: Decimal, note: str):
+    entry = ShopCreditEntry(retailer_id=order.to_entity_id, order_id=order.id, amount=_round_money(amount), note=note)
+    order.shop_credit_entries.append(entry)
+
+
+def _refresh_payment_status(order: Order):
+    if order_balance(order) <= 0:
+        order.payment_status = PaymentStatus.PAID
+    elif order.payments or any(entry.amount < 0 for entry in order.shop_credit_entries):
+        order.payment_status = PaymentStatus.PARTIAL
+    else:
+        order.payment_status = PaymentStatus.CREDIT
+
+
+def _settle_shop_credit(db: Session, order: Order):
+    """At acceptance, once the bill is final: cash beyond the bill (a short supply after cash was
+    collected) goes to the shop's credit, and credit the shop already has pays toward this bill.
+
+    The shop row is locked first, so two of its orders accepted at once cannot spend the same
+    credit twice."""
+    if order.to_entity_type != "RETAILER":
+        return
+    db.query(Retailer).filter(Retailer.id == order.to_entity_id).with_for_update().first()
+    balance = order_balance(order)
+    if balance < 0:
+        _credit_entry(order, -balance, "Paid beyond the bill after a short supply; kept as shop credit")
+    elif balance > 0:
+        use = min(shop_credit_available(db, order.to_entity_id), balance)
+        if use > 0:
+            _credit_entry(order, -use, "Shop credit used on this bill")
+    _refresh_payment_status(order)
+
+
+def _return_spent_credit(db: Session, order: Order):
+    """A cancelled bill gives back the shop credit spent on it."""
+    spent = -sum((entry.amount for entry in order.shop_credit_entries if entry.amount < 0), ZERO)
+    if spent > 0:
+        db.query(Retailer).filter(Retailer.id == order.to_entity_id).with_for_update().first()
+        _credit_entry(order, spent, "Shop credit returned when the bill was cancelled")
+
+
+def _short_supply_description(db: Session, shortages: list[dict]) -> str:
+    names = dict(db.query(SKU.id, SKU.name).filter(SKU.id.in_([s["sku_id"] for s in shortages])).all())
+    parts = [f"{names.get(s['sku_id'], s['sku_id'])} {s['supplied']} of {s['ordered']} pcs" for s in shortages]
+    return "Order accepted, part supplied: " + "; ".join(parts)
+
+
 def _build_trail_description(
     order: Order,
     next_status: OrderStatus,
@@ -692,6 +806,7 @@ def create_outgoing_order(
                 order_id=db_order.id,
                 sku_id=item.sku_id,
                 quantity=item.quantity,
+                ordered_quantity=item.quantity,
                 unit_price=_round_money(item.unit_price),
                 discount_amount=_round_money(item.discount_amount)
             )
@@ -810,6 +925,7 @@ def update_order_status(db: Session, order_id: int, status: StatusUpdate, curren
         order.description = status.description
 
     previous_status = order.status
+    shortages = []
     # Named in the trail: the rider the order went out with.
     trail_driver = None
     if order.delivery_driver_id and next_status == OrderStatus.OUT_FOR_DELIVERY:
@@ -821,10 +937,13 @@ def update_order_status(db: Session, order_id: int, status: StatusUpdate, curren
             # Stock is blocked at this accept step, not at order creation. A shortage refuses the
             # transition with the SKU, warehouse and allocatable count, so the admin can fix it
             # (receive stock, edit or cancel the order) before it ships.
-            _reserve_inventory_for_order(db, order)
+            # With allow_partial, short lines are cut to what is in stock before the invoice is
+            # issued, so the invoice bills only what is supplied.
+            shortages = _reserve_inventory_for_order(db, order, allow_partial=status.allow_partial)
             # Issue only after the reservation succeeds: an order refused for insufficient
             # stock has not been accepted and must not consume an invoice number.
             issue_invoice_for_order(db, order)
+            _settle_shop_credit(db, order)
     elif next_status == OrderStatus.OUT_FOR_DELIVERY:
         order.status = OrderStatus.OUT_FOR_DELIVERY
         _dispatch_reserved_inventory(db, order)
@@ -858,7 +977,10 @@ def update_order_status(db: Session, order_id: int, status: StatusUpdate, curren
             _release_reserved_inventory(db, order)
         else:
             _restore_dispatched_inventory(db, order)
+        _return_spent_credit(db, order)
 
+    if next_status == OrderStatus.READY_TO_SHIP and shortages and not status.description:
+        status.description = _short_supply_description(db, shortages)
     trail_description = status.description or _build_trail_description(
         order,
         next_status,
@@ -915,6 +1037,7 @@ def _serialize_order(db: Session, order: Order) -> dict:
             "units_per_pack": sku.units_per_pack if sku else None,
             **pack_line(item, sku.units_per_pack if sku else None),
             "quantity": _round_money(item.quantity),
+            "ordered_quantity": item.ordered_quantity if item.ordered_quantity is not None else item.quantity,
             "unit_price": _round_money(item.unit_price),
             "discount_amount": _round_money(item.discount_amount),
             "taxable_value": item_totals["taxable_value"],
@@ -1016,6 +1139,9 @@ def _serialize_order(db: Session, order: Order) -> dict:
         "delivery_driver_name": driver.name if driver else None,
         "total_amount": totals["grand_total"],
         "pending_amount": calculate_order_outstanding(order),
+        # Positive: cash left over after a short supply, moved to the shop's credit. Negative: the
+        # shop's credit spent on this bill.
+        "shop_credit_amount": _round_money(sum((entry.amount for entry in order.shop_credit_entries), ZERO)),
         "amount_paid": _round_money(sum((_round_money(p.amount) for p in order.payments), _round_money(0))),
         "taxable_value": totals["taxable_value"],
         "gst_amount": totals["gst_amount"],
@@ -1030,6 +1156,14 @@ def _serialize_order(db: Session, order: Order) -> dict:
         "created_at": order.created_at,
         **{field: getattr(order, field) for field in _SHIP_TO_FIELDS},
     }
+
+def get_fulfilment_preview(db: Session, order_id: int, current_user):
+    order = db.query(Order).filter(Order.id == order_id).first()
+    if not order:
+        raise OrderNotFoundError("Order not found")
+    _assert_order_in_scope(current_user, order, db)
+    return fulfilment_preview(db, order)
+
 
 def get_order_detail(db: Session, order_id: int, current_user):
     order = _order_detail_query(db).filter(Order.id == order_id).first()

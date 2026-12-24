@@ -18,7 +18,8 @@ from datetime import date
 
 from sqlalchemy import and_, func, or_
 
-from app.models import SKUBatch
+from app.models import Order, OrderItem, SKUBatch
+from app.models.enums import OrderStatus
 
 
 def current_business_date() -> date:
@@ -70,3 +71,34 @@ def available_quantities(db, warehouse_id: int, sku_ids) -> dict[int, int]:
         .all()
     )
     return {sku_id: int(total or 0) for sku_id, total in rows}
+
+
+def promisable_quantities(db, warehouse_id: int, sku_ids=None) -> dict[int, int]:
+    """Available to promise, per sku, at one warehouse: what the allocator could reserve now, less
+    what pending orders (booked, not yet accepted) already ask for. It is what a salesman can still
+    book without the order coming up short at acceptance. Never below 0. `sku_ids` None means every
+    SKU that has allocatable stock or pending demand here.
+
+    Advisory: nothing is held at booking. Acceptance allocates under row locks and is the authority.
+    """
+    ids = None if sku_ids is None else list(sku_ids)
+    if ids is not None and not ids:
+        return {}
+    as_of = current_business_date()
+    stock = db.query(SKUBatch.sku_id, func.sum(SKUBatch.remaining_quantity - SKUBatch.reserved_quantity)).filter(
+        SKUBatch.warehouse_id == warehouse_id,
+        SKUBatch.remaining_quantity > SKUBatch.reserved_quantity,
+        allocatable_batch_criterion(as_of),
+    )
+    demand = db.query(OrderItem.sku_id, func.sum(OrderItem.quantity)).join(Order, Order.id == OrderItem.order_id).filter(
+        Order.status == OrderStatus.PENDING,
+        Order.from_entity_type == "WAREHOUSE",
+        Order.from_entity_id == warehouse_id,
+        Order.to_entity_type == "RETAILER",
+    )
+    if ids is not None:
+        stock = stock.filter(SKUBatch.sku_id.in_(ids))
+        demand = demand.filter(OrderItem.sku_id.in_(ids))
+    available = {sku_id: int(total or 0) for sku_id, total in stock.group_by(SKUBatch.sku_id).all()}
+    booked = {sku_id: int(total or 0) for sku_id, total in demand.group_by(OrderItem.sku_id).all()}
+    return {sku_id: max(available.get(sku_id, 0) - booked.get(sku_id, 0), 0) for sku_id in (ids if ids is not None else set(available) | set(booked))}

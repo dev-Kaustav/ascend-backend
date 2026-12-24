@@ -17,6 +17,7 @@ from .order_item_tax import OrderItemTax
 from .order_item_batch import OrderItemBatch
 from .account import Account
 from .credit_note import CreditNote
+from .shop_credit_entry import ShopCreditEntry
 from .order_trail import OrderTrail
 from .credit_note_item import CreditNoteItem
 from .group import Group

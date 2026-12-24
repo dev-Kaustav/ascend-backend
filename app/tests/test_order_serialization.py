@@ -54,7 +54,8 @@ _seed_counter = itertools.count()
 
 # Pinned by test_order_detail_query_count_is_bounded — see that test for what "maximal
 # shape" means. Any change, up or down, must be a deliberate edit to this constant.
-MAXIMAL_SHAPE_QUERY_COUNT = 14
+# 15 since partial fulfilment: one selectin query for the order's shop credit entries.
+MAXIMAL_SHAPE_QUERY_COUNT = 15
 _ADMIN_ACTOR = SimpleNamespace(role=EmployeeRole.ADMIN.value)
 
 
@@ -387,6 +388,8 @@ def test_serialized_shape_is_stable(db):
         "ship_to_latitude", "ship_to_longitude",
         # 08-11: the storefront delivery charge, 0 for an order that carries none.
         "delivery_charge", "can_collect_cash",
+        # Partial fulfilment: shop credit moved off or spent on this bill, 0 when none.
+        "shop_credit_amount",
     }
     assert set(result.keys()) == expected_keys
 

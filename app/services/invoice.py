@@ -384,7 +384,9 @@ def issue_invoice_for_order(
 
     # Stable, id-ordered — line_number must be reproducible across reads (PDF
     # byte-identity in plan 02-04 depends on it).
-    for line_number, item in enumerate(sorted(order.items, key=lambda i: i.id), start=1):
+    # A line nothing was supplied on (a short supply cut it to 0) is not billed, so it has no line.
+    supplied = [item for item in sorted(order.items, key=lambda i: i.id) if item.quantity]
+    for line_number, item in enumerate(supplied, start=1):
         # The single tax entry point (D-03) — every money figure on this line traces
         # back to this one call.
         totals = calculate_order_item_totals(item)

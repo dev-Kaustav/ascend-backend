@@ -63,6 +63,8 @@ class OrderItemResponse(BaseModel):
     pack_count: Optional[int] = None
     pack_price: Optional[float] = None
     quantity: float
+    # What the shop asked for; above `quantity` when acceptance supplied less.
+    ordered_quantity: Optional[float] = None
     unit_price: float
     discount_amount: float
     taxable_value: Optional[float] = None
@@ -135,6 +137,7 @@ class OrderResponse(BaseModel):
     total_amount: Optional[float] = None
     pending_amount: Optional[float] = None
     amount_paid: Optional[float] = None
+    shop_credit_amount: Optional[float] = None
     can_collect_cash: bool = False
     taxable_value: Optional[float] = None
     gst_amount: Optional[float] = None
@@ -192,6 +195,8 @@ class OrderListPage(BaseModel):
 
 class StatusUpdate(BaseModel):
     status: str
+    # Accepting only: supply what is in stock (whole packs) instead of refusing a short order.
+    allow_partial: bool = False
     delivery_driver_id: Optional[int] = None
     payment_mode: Optional[str] = None
     payment_amount: Optional[float] = None
